@@ -1,0 +1,293 @@
+import os, hashlib, hmac, secrets, time
+from pathlib import Path
+from datetime import datetime, timezone, timedelta
+from fastapi import FastAPI, HTTPException, Request, Response, Depends
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+
+from database import User, Greenhouse, IoTDevice, DevicePairing, Zone, Plot, PlotMeasurement, db_session, init_db
+from dummy_database import DummyReading, DummyLayout, create_demo_reading, build_dummy_zones
+from sensor_database import SensorReading
+
+SECRET_KEY = os.getenv('SECRET_KEY', '')
+if os.getenv('ENVIRONMENT') == 'production' and len(SECRET_KEY) < 32:
+    raise RuntimeError('Set a strong SECRET_KEY (32+ characters) for production')
+SECRET_KEY = SECRET_KEY or 'dev-only-not-for-production-change-this-secret'
+secure_cookie = os.getenv('ENVIRONMENT') == 'production'
+signer = URLSafeTimedSerializer(SECRET_KEY, salt='agri-ai-auth-v1')
+SENSOR_MODE = os.getenv('SENSOR_MODE', 'dummy').strip().lower()
+if SENSOR_MODE not in ('dummy', 'real'):
+    raise RuntimeError('SENSOR_MODE must be dummy or real')
+init_db()
+app = FastAPI(title='AGRI-AI Starter', docs_url='/api/docs' if not secure_cookie else None, redoc_url=None)
+
+class AuthInput(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=8, max_length=128)
+class RegisterInput(AuthInput):
+    name: str = Field(min_length=2, max_length=100)
+class GreenhouseInput(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    location: str = Field(default='', max_length=150)
+    crop: str = Field(default='', max_length=100)
+
+def password_hash(password):
+    salt = secrets.token_bytes(16)
+    derived = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
+    return f'{salt.hex()}:{derived.hex()}'
+def verify(password, stored):
+    try:
+        s, key = stored.split(':')
+        derived=hashlib.scrypt(password.encode(), salt=bytes.fromhex(s), n=2**14, r=8, p=1)
+        return hmac.compare_digest(derived, bytes.fromhex(key))
+    except (ValueError, TypeError): return False
+
+def current_user(request:Request, db:Session=Depends(db_session)):
+    token=request.cookies.get('agri_session')
+    if not token: raise HTTPException(401,'Please log in')
+    try: user_id=int(signer.loads(token,max_age=60*60*24*7))
+    except (BadSignature,SignatureExpired,ValueError): raise HTTPException(401,'Session expired')
+    user=db.get(User,user_id)
+    if not user: raise HTTPException(401,'Account not found')
+    return user
+
+def cookie(response, user_id):
+    response.set_cookie('agri_session', signer.dumps(str(user_id)), httponly=True, secure=secure_cookie, samesite='lax', max_age=604800, path='/')
+
+def user_json(u): return {'id':u.id,'name':u.name,'email':u.email}
+def greenhouse_json(g): return {'id':g.id,'name':g.name,'location':g.location,'crop':g.crop}
+
+@app.middleware('http')
+async def security_headers(request:Request, call_next):
+    if request.url.path.startswith('/api/') and request.method in ('POST','PUT','PATCH','DELETE'):
+        # Custom header + same-origin policy prevents cross-site HTML-form CSRF.
+        if not (request.url.path == '/api/device/ingest' and request.headers.get('x-device-key')) and request.headers.get('x-agri-client') != 'web':
+            return Response('Missing request header',status_code=403)
+        origin=request.headers.get('origin')
+        if request.url.path != '/api/device/ingest' and origin and origin != f'{request.url.scheme}://{request.headers.get("host")}':
+            return Response('Invalid origin',status_code=403)
+    response=await call_next(request)
+    response.headers['X-Content-Type-Options']='nosniff'
+    response.headers['Referrer-Policy']='strict-origin-when-cross-origin'
+    response.headers['X-Frame-Options']='DENY'
+    response.headers['Content-Security-Policy']="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: https://images.unsplash.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    if secure_cookie: response.headers['Strict-Transport-Security']='max-age=31536000; includeSubDomains'
+    return response
+
+@app.post('/api/auth/register',status_code=201)
+def register(body:RegisterInput,response:Response,db:Session=Depends(db_session)):
+    email=body.email.strip().lower()
+    if '@' not in email or '.' not in email.split('@')[-1]: raise HTTPException(422,'Invalid email address')
+    if db.scalar(select(User).where(User.email==email)): raise HTTPException(409,'Email is already registered')
+    user=User(name=body.name.strip(),email=email,password_hash=password_hash(body.password))
+    db.add(user);db.commit();db.refresh(user);cookie(response,user.id)
+    return {'user':user_json(user)}
+@app.post('/api/auth/login')
+def login(body:AuthInput,response:Response,db:Session=Depends(db_session)):
+    user=db.scalar(select(User).where(User.email==body.email.strip().lower()))
+    if not user or not verify(body.password,user.password_hash): raise HTTPException(401,'Invalid email or password')
+    cookie(response,user.id)
+    return {'user':user_json(user)}
+@app.post('/api/auth/logout')
+def logout(response:Response):
+    response.delete_cookie('agri_session',path='/');return {'ok':True}
+@app.get('/api/auth/me')
+def me(user:User=Depends(current_user)): return {'user':user_json(user)}
+@app.get('/api/greenhouses')
+def list_greenhouses(user:User=Depends(current_user),db:Session=Depends(db_session)):
+    return {'greenhouses':[greenhouse_json(g) for g in db.scalars(select(Greenhouse).where(Greenhouse.owner_id==user.id).order_by(Greenhouse.id.desc())).all()]}
+@app.post('/api/greenhouses',status_code=201)
+def add_greenhouse(body:GreenhouseInput,user:User=Depends(current_user),db:Session=Depends(db_session)):
+    g=Greenhouse(owner_id=user.id,name=body.name.strip(),location=body.location.strip(),crop=body.crop.strip())
+    db.add(g);db.commit();db.refresh(g);return {'greenhouse':greenhouse_json(g)}
+@app.get('/api/greenhouses/{greenhouse_id}')
+def greenhouse_detail(greenhouse_id:int,user:User=Depends(current_user),db:Session=Depends(db_session)):
+    g=db.scalar(select(Greenhouse).where(Greenhouse.id==greenhouse_id,Greenhouse.owner_id==user.id))
+    if not g: raise HTTPException(404,'Greenhouse not found')
+    return {'greenhouse':greenhouse_json(g),'monitoring':None,'message':'Use /api/greenhouses/{id}/readings for sensor data'}
+@app.delete('/api/greenhouses/{greenhouse_id}')
+def remove_greenhouse(greenhouse_id:int,user:User=Depends(current_user),db:Session=Depends(db_session)):
+    g=db.scalar(select(Greenhouse).where(Greenhouse.id==greenhouse_id,Greenhouse.owner_id==user.id))
+    if not g: raise HTTPException(404,'Greenhouse not found')
+    db.delete(g);db.commit();return {'ok':True}
+
+def reading_json(r):
+    data = {'id':r.id,'greenhouse_id':r.greenhouse_id,
+            'temperature_c':r.temperature_c,'humidity_pct':r.humidity_pct,
+            'soil_moisture_pct':r.soil_moisture_pct,'ph':r.ph,'ec_ms_cm':r.ec_ms_cm,
+            'recorded_at':r.recorded_at.isoformat()}
+    if isinstance(r, SensorReading): data['device_id'] = r.device_id
+    return data
+
+def normalize_sensor_mode(mode: str | None) -> str:
+    source = mode or SENSOR_MODE
+    if source not in ('dummy', 'real'):
+        raise HTTPException(422, 'mode must be dummy or real')
+    return source
+
+def owned_greenhouse(greenhouse_id: int, user: User, db: Session) -> Greenhouse:
+    greenhouse = db.scalar(select(Greenhouse).where(Greenhouse.id == greenhouse_id, Greenhouse.owner_id == user.id))
+    if not greenhouse:
+        raise HTTPException(404, 'Greenhouse not found')
+    return greenhouse
+
+@app.post('/api/greenhouses/{greenhouse_id}/dummy/generate')
+def generate_dummy_greenhouse(greenhouse_id: int, user: User = Depends(current_user), db: Session = Depends(db_session)):
+    # Idempotent fixture: never inserts real hardware data.
+    owned_greenhouse(greenhouse_id, user, db)
+    fixture = db.scalar(select(DummyLayout).where(DummyLayout.greenhouse_id == greenhouse_id))
+    if fixture is None:
+        fixture = DummyLayout(greenhouse_id=greenhouse_id, zones=build_dummy_zones())
+        db.add(fixture)
+    else:
+        fixture.zones = build_dummy_zones()
+        fixture.updated_at = datetime.now(timezone.utc)
+    db.add(create_demo_reading(greenhouse_id))
+    db.commit()
+    return {'ok': True, 'source': 'dummy', 'is_demo': True, 'zones': fixture.zones}
+
+@app.get('/api/greenhouses/{greenhouse_id}/readings')
+def greenhouse_readings(greenhouse_id:int, limit:int=50, mode:str | None=None, user:User=Depends(current_user), db:Session=Depends(db_session)):
+    greenhouse = db.scalar(select(Greenhouse).where(Greenhouse.id==greenhouse_id, Greenhouse.owner_id==user.id))
+    if not greenhouse: raise HTTPException(404, 'Greenhouse not found')
+    if not 1 <= limit <= 500: raise HTTPException(422, 'limit must be 1..500')
+    source = normalize_sensor_mode(mode)
+    model = DummyReading if source == 'dummy' else SensorReading
+    records = db.scalars(select(model).where(model.greenhouse_id==greenhouse_id)
+                         .order_by(model.recorded_at.desc(), model.id.desc()).limit(limit)).all()
+    return {'source':source, 'is_demo':source=='dummy', 'readings':[reading_json(r) for r in records]}
+
+@app.post('/api/greenhouses/{greenhouse_id}/demo-reading', status_code=201)
+def seed_demo_reading(greenhouse_id:int, user:User=Depends(current_user), db:Session=Depends(db_session)):
+    greenhouse = db.scalar(select(Greenhouse).where(Greenhouse.id==greenhouse_id, Greenhouse.owner_id==user.id))
+    if not greenhouse: raise HTTPException(404, 'Greenhouse not found')
+    reading = create_demo_reading(greenhouse_id)
+    db.add(reading); db.commit(); db.refresh(reading)
+    return {'source':'dummy', 'is_demo':True, 'reading':reading_json(reading)}
+
+# A device can be assigned only by a signed-in greenhouse owner using an expiring one-time code.
+class PairInput(BaseModel):
+    code: str = Field(min_length=16, max_length=128)
+    hardware_id: str = Field(min_length=3, max_length=100, pattern=r'^[a-zA-Z0-9_-]+$')
+class MetricInput(BaseModel):
+    metric: str = Field(min_length=1, max_length=60, pattern=r'^[a-zA-Z0-9_-]+$')
+    value: float = Field(allow_inf_nan=False)
+    unit: str = Field(default='', max_length=30)
+class PlotInput(BaseModel):
+    id: str = Field(min_length=1, max_length=80, pattern=r'^[a-zA-Z0-9_-]+$')
+    name: str = Field(min_length=1, max_length=120)
+    metrics: list[MetricInput] = Field(default_factory=list, max_length=30)
+class ZoneInput(BaseModel):
+    id: str = Field(min_length=1, max_length=80, pattern=r'^[a-zA-Z0-9_-]+$')
+    name: str = Field(min_length=1, max_length=120)
+    plots: list[PlotInput] = Field(default_factory=list, max_length=100)
+class IngestInput(BaseModel):
+    zones: list[ZoneInput] = Field(min_length=1, max_length=50)
+
+def token_digest(value: str) -> str:
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+@app.post('/api/greenhouses/{greenhouse_id}/pairing-code')
+def generate_pairing_code(greenhouse_id:int,user:User=Depends(current_user),db:Session=Depends(db_session)):
+    g=db.scalar(select(Greenhouse).where(Greenhouse.id==greenhouse_id,Greenhouse.owner_id==user.id))
+    if not g: raise HTTPException(404,'Greenhouse not found')
+    code=secrets.token_urlsafe(24)
+    db.add(DevicePairing(greenhouse_id=g.id,code_hash=token_digest(code),expires_at=datetime.now(timezone.utc)+timedelta(minutes=10)))
+    db.commit()
+    return {'pairing_code':code,'expires_in_seconds':600,'note':'Send only over a trusted setup channel; shown once'}
+
+@app.post('/api/device/pair')
+def pair_device(body:PairInput,db:Session=Depends(db_session)):
+    p=db.scalar(select(DevicePairing).where(DevicePairing.code_hash==token_digest(body.code)).with_for_update())
+    if not p or p.expires_at.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
+        raise HTTPException(401,'Invalid or expired pairing code')
+    if db.scalar(select(IoTDevice).where(IoTDevice.hardware_id==body.hardware_id)):
+        raise HTTPException(409,'Device is already paired; revoke it before re-pairing')
+    token=secrets.token_urlsafe(32)
+    device=IoTDevice(greenhouse_id=p.greenhouse_id,hardware_id=body.hardware_id,token_hash=token_digest(token))
+    db.add(device);db.delete(p);db.commit()
+    return {'device_key':token,'greenhouse_id':device.greenhouse_id,'note':'Store the key securely; it is returned once'}
+
+@app.get('/api/greenhouses/{greenhouse_id}/layout')
+def greenhouse_layout(greenhouse_id:int,mode:str | None=None,user:User=Depends(current_user),db:Session=Depends(db_session)):
+    g=db.scalar(select(Greenhouse).where(Greenhouse.id==greenhouse_id,Greenhouse.owner_id==user.id))
+    if not g: raise HTTPException(404,'Greenhouse not found')
+    source = normalize_sensor_mode(mode)
+    if source == 'dummy':
+        fixture = db.scalar(select(DummyLayout).where(DummyLayout.greenhouse_id == g.id))
+        return {'greenhouse_id': g.id, 'source': 'dummy', 'is_demo': True,
+                'zones': fixture.zones if fixture else [], 'devices': []}
+    zones=db.scalars(select(Zone).where(Zone.greenhouse_id==g.id).order_by(Zone.display_order,Zone.id)).all()
+    layout=[]
+    for zone in zones:
+        plots=db.scalars(select(Plot).where(Plot.zone_id==zone.id).order_by(Plot.display_order,Plot.id)).all()
+        layout.append({'id':zone.external_id,'name':zone.name,'plots':[{'id':plot.external_id,'name':plot.name} for plot in plots]})
+    devices=db.scalars(select(IoTDevice).where(IoTDevice.greenhouse_id==g.id)).all()
+    return {'greenhouse_id':g.id,'source':'real','is_demo':False,'zones':layout,'devices':[{'hardware_id':dev.hardware_id,'last_seen_at':dev.last_seen_at.isoformat() if dev.last_seen_at else None} for dev in devices]}
+
+@app.post('/api/device/ingest')
+def device_ingest(body:IngestInput,request:Request,db:Session=Depends(db_session)):
+    key=request.headers.get('x-device-key','')
+    if len(key)<32: raise HTTPException(401,'Missing device key')
+    device=db.scalar(select(IoTDevice).where(IoTDevice.token_hash==token_digest(key)))
+    if not device: raise HTTPException(401,'Unknown device key')
+    if not db.get(Greenhouse, device.greenhouse_id): raise HTTPException(403,'Device greenhouse does not exist')
+    if len({z.id for z in body.zones})!=len(body.zones): raise HTTPException(422,'Duplicate zone IDs')
+    count=0
+    for zi, incoming_zone in enumerate(body.zones):
+        if len({p.id for p in incoming_zone.plots})!=len(incoming_zone.plots): raise HTTPException(422,'Duplicate plot IDs')
+        zone=db.scalar(select(Zone).where(Zone.greenhouse_id==device.greenhouse_id,Zone.external_id==incoming_zone.id))
+        if zone is None:
+            zone=Zone(greenhouse_id=device.greenhouse_id,external_id=incoming_zone.id,name=incoming_zone.name)
+            db.add(zone);db.flush()
+        zone.name=incoming_zone.name;zone.display_order=zi
+        for pi, incoming_plot in enumerate(incoming_zone.plots):
+            plot=db.scalar(select(Plot).where(Plot.zone_id==zone.id,Plot.external_id==incoming_plot.id))
+            if plot is None:
+                plot=Plot(zone_id=zone.id,external_id=incoming_plot.id,name=incoming_plot.name)
+                db.add(plot);db.flush()
+            plot.name=incoming_plot.name;plot.display_order=pi
+            for metric in incoming_plot.metrics:
+                db.add(PlotMeasurement(device_id=device.id,plot_id=plot.id,metric=metric.metric,value=metric.value,unit=metric.unit))
+                count+=1
+    device.last_seen_at=datetime.now(timezone.utc)
+    db.commit()
+    return {'ok':True,'greenhouse_id':device.greenhouse_id,'measurements_saved':count}
+
+@app.get('/api/health')
+def health():return {'status':'ok'}
+# Serve individual editable HTML pages. API endpoints remain unchanged.
+PAGES = Path(__file__).parent / 'static'
+@app.get('/')
+def index(): return FileResponse(PAGES / 'index.html')
+
+@app.get('/login')
+def login_page(): return FileResponse(PAGES / 'login.html')
+
+@app.get('/register')
+def register_page(): return FileResponse(PAGES / 'register.html')
+
+@app.get('/greenhouses')
+def greenhouses_page(): return FileResponse(PAGES / 'greenhouses.html')
+
+@app.get('/greenhouses/{greenhouse_id}')
+def greenhouse_page(greenhouse_id: int): return FileResponse(PAGES / 'greenhouse.html')
+
+@app.get('/profile')
+def profile_page(): return FileResponse(PAGES / 'profile.html')
+
+@app.get('/help')
+def help_page(): return FileResponse(PAGES / 'help.html')
+
+@app.get('/styles.css')
+def css(): return FileResponse(PAGES / 'styles.css')
+
+@app.get('/js/{filename}')
+def javascript(filename: str):
+    # Explicit allowlist prevents unintentional file disclosure/path traversal.
+    allowed = {'common.js','home.js','auth.js','greenhouses.js','greenhouse.js','profile.js'}
+    if filename not in allowed: raise HTTPException(404, 'File not found')
+    return FileResponse(PAGES / 'js' / filename, media_type='application/javascript')

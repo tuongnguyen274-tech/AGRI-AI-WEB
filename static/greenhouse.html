@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Greenhouse overview | AGRI-AI</title>
+  <link rel="stylesheet" href="/styles.css?v=0.6.3">
+  <script src="/js/common.js" defer></script>
+  <script src="/js/greenhouse.js?v=0.6.3" defer></script>
+</head>
+<body data-page="greenhouse">
+  <div id="site-header"></div>
+  <main class="container">
+    <a class="textbtn back" href="/greenhouses">← All greenhouses</a>
+    <div class="sectionhead"><div><div class="kicker">GREENHOUSE OVERVIEW</div><h2 id="greenhouse-name">🏡 Greenhouse</h2><p class="muted" id="greenhouse-meta">Loading…</p></div><span class="badge" id="mode-badge">Demo mode</span></div>
+    <section class="card" style="margin-bottom:18px">
+      <h3>Data source</h3>
+      <label for="sensor-mode">Choose monitoring mode</label>
+      <select id="sensor-mode" class="mode-select"><option value="dummy">Dummy — simulated greenhouse</option><option value="real">Real — paired hardware</option></select>
+      <p class="muted" id="mode-description">Dummy mode uses sample layout and simulated sensor readings only.</p>
+      <button type="button" class="btn" id="generate-dummy">Generate / Reset demo zones and plots</button>
+      <span id="demo-status" role="status" class="muted"></span>
+    </section>
+    <section class="card" style="margin-bottom:18px"><h3>Greenhouse floor plan</h3><p class="muted">Select a numbered plot to see sensor analytics. Colors indicate plot status; gray means unused or status unavailable.</p><div id="device-status" class="muted">Loading devices…</div><div class="floor-legend"><span><i class="legend-dot floor-green"></i> Healthy</span><span><i class="legend-dot floor-yellow"></i> Warning</span><span><i class="legend-dot floor-red"></i> Critical</span><span><i class="legend-dot floor-gray"></i> Unused / unavailable</span></div><div id="zone-layout" class="zone-layout"></div><button id="create-pairing" class="btn" type="button">Generate device pairing code</button><p id="pairing-result" class="muted" style="overflow-wrap:anywhere"></p></section>
+    <dialog id="plot-analytics" class="analytics-dialog"><form method="dialog"><button class="analytics-close" aria-label="Close">✕</button></form><h3 id="analytics-title">Plot</h3><p id="analytics-info" class="muted"></p><div id="analytics-readings" class="analytics-readings"></div></dialog>
+    <div class="overviewgrid">
+      <div class="card"><div class="tiny">🌡️ Air temperature</div><div class="metric">—</div><div class="tiny">No measurements yet</div></div>
+      <div class="card"><div class="tiny">💧 Air humidity</div><div class="metric">—</div><div class="tiny">No measurements yet</div></div>
+      <div class="card"><div class="tiny">🌱 Soil moisture</div><div class="metric">—</div><div class="tiny">No measurements yet</div></div>
+      <div class="card"><div class="tiny">☀️ Light (lux)</div><div class="metric">—</div><div class="tiny">No measurements yet</div></div>
+    </div>
+    <div class="placeholder"><h3>📈 Monitoring charts</h3><p>Time-series readings and environmental trends will appear after devices are connected.</p></div>
+    <section class="cards" style="margin-top:18px"><div class="card"><h3>📷 Plant vision</h3><p class="muted">Camera health detection and leaf analysis — planned for a future phase.</p></div><div class="card soft"><h3>✨ AI growing assistant</h3><p class="muted">Context-aware recommendations and growth simulation — coming later.</p></div></section>
+  </main>
+</body>
+</html>
