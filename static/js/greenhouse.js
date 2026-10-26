@@ -1,14 +1,17 @@
+// AGRI-AI v0.7.4 — one source of truth for sensor overview readings.
 // Greenhouse monitoring: choose demo or authenticated real hardware for this browser.
 Agri.ready.then(async user => {
   if (!user) return location.replace('/login');
   const id = location.pathname.split('/').filter(Boolean).at(-1);
+  const nav=document.getElementById('greenhouse-analytics-nav');
+  if(nav){nav.innerHTML=`<a href="/greenhouses/${id}">Overview</a><a href="/greenhouses/${id}/plant-health">Plant health</a><a href="/greenhouses/${id}/sensor-analytics">Sensor analytics</a><a href="/greenhouses/${id}/alerts">Alerts</a>`;}
   const modeSelect = document.getElementById('sensor-mode');
   const key = `agri-gh-mode-${user.id}-${id}`;
   modeSelect.value = sessionStorage.getItem(key) === 'real' ? 'real' : 'dummy';
   const status = document.getElementById('demo-status');
   const zoneLayout = document.getElementById('zone-layout');
-  const metrics = document.querySelectorAll('.overviewgrid .metric');
-  const metricNames = ['air_temperature', 'air_humidity', 'soil_moisture', 'light_lux'];
+  const sensorCards = [...document.querySelectorAll('.overview-sensor-card')];
+  const sensorMap = new Map(sensorCards.map(card => [card.dataset.metric, card]));
 
   function openPlotAnalytics(zone, plot, number, state, mode) {
     const dialog = document.getElementById('plot-analytics');
@@ -41,7 +44,7 @@ Agri.ready.then(async user => {
       : 'Only authenticated device declarations and readings are displayed.';
     document.getElementById('generate-dummy').hidden = mode !== 'dummy';
     document.getElementById('create-pairing').hidden = mode !== 'real';
-    metrics.forEach(el => el.textContent = '—');
+    sensorCards.forEach(card => { card.querySelector('.metric').textContent='—'; card.querySelector('.sensor-source').textContent='No data available'; });
     zoneLayout.textContent = 'Loading zones…';
     try {
       const data = await Agri.api(`/greenhouses/${id}/layout?mode=${mode}`);
@@ -55,7 +58,7 @@ Agri.ready.then(async user => {
           : 'No real zones yet. Pair your device and send a layout declaration.';
       }
       // Floor plan only: numbers and statuses. Measurements belong in plot analytics.
-      const lastMetrics = {};
+      const metricTotals = new Map();
       const statusColor = {healthy:'green',warning:'yellow',critical:'red',unused:'gray',unknown:'gray'};
       const demoStatuses = ['healthy','healthy','healthy','warning','healthy','critical'];
       let zoneNumber = 0;
@@ -82,13 +85,34 @@ Agri.ready.then(async user => {
           if (plot) {
             tile.type = 'button';
             tile.addEventListener('click', () => openPlotAnalytics(zone, plot, num, state, mode));
-            if (mode === 'dummy' && plot.metrics) for (const reading of plot.metrics) lastMetrics[reading.metric] = `${reading.value} ${reading.unit}`;
+            if (mode === 'dummy' && plot.metrics) for (const reading of plot.metrics) {
+              const value = Number(reading.value);
+              if (!Number.isFinite(value)) continue;
+              const previous = metricTotals.get(reading.metric) || {sum:0,count:0,unit:reading.unit || ''};
+              previous.sum += value; previous.count++; metricTotals.set(reading.metric,previous);
+            }
           }
           grid.append(tile);
         }
         section.append(grid); zoneLayout.append(section);
       }
-      if (mode === 'dummy') metricNames.forEach((name, i) => { metrics[i].textContent = lastMetrics[name] || '—'; });
+      // Use exactly the same owner-scoped 30-day API as Plant Health and Sensor Analytics.
+      // Never mix fallback HTML values with API data or pretend unavailable sensors have data.
+      const history = await Agri.api(`/greenhouses/${id}/analytics/history?mode=${encodeURIComponent(mode)}&scope=greenhouse&days=30`);
+      for (const card of sensorCards) {
+        const reading = history.current?.[card.dataset.metric];
+        const valueEl = card.querySelector('.metric');
+        const sourceEl = card.querySelector('.sensor-source');
+        if (reading && reading.value !== null && reading.value !== undefined && Number.isFinite(Number(reading.value))) {
+          const displayed = Number(reading.value).toLocaleString(undefined, {maximumFractionDigits:2});
+          valueEl.textContent = `${displayed}${reading.unit ? ' ' + reading.unit : ''}`;
+          sourceEl.textContent = `${mode === 'dummy' ? 'Simulated' : 'Measured'} · ${reading.recorded_day || 'Latest available day'} · ${history.plot_count} plot(s)`;
+        } else {
+          valueEl.textContent = '—';
+          sourceEl.textContent = 'No measurements available';
+        }
+      }
+
     } catch (error) { zoneLayout.textContent = error.message; }
   }
 

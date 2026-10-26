@@ -257,6 +257,9 @@ def device_ingest(body:IngestInput,request:Request,db:Session=Depends(db_session
     db.commit()
     return {'ok':True,'greenhouse_id':device.greenhouse_id,'measurements_saved':count}
 
+from analytics_api import make_router
+app.include_router(make_router(current_user))
+
 @app.get('/api/health')
 def health():return {'status':'ok'}
 # Serve individual editable HTML pages. API endpoints remain unchanged.
@@ -282,12 +285,21 @@ def profile_page(): return FileResponse(PAGES / 'profile.html')
 @app.get('/help')
 def help_page(): return FileResponse(PAGES / 'help.html')
 
+@app.get('/greenhouses/{greenhouse_id}/plant-health')
+def plant_health_page(greenhouse_id: int): return FileResponse(PAGES / 'plant-health.html')
+
+@app.get('/greenhouses/{greenhouse_id}/sensor-analytics')
+def sensor_analytics_page(greenhouse_id: int): return FileResponse(PAGES / 'sensor-analytics.html')
+
+@app.get('/greenhouses/{greenhouse_id}/alerts')
+def alerts_page(greenhouse_id: int): return FileResponse(PAGES / 'alerts.html')
+
 @app.get('/styles.css')
 def css(): return FileResponse(PAGES / 'styles.css')
 
 @app.get('/js/{filename}')
 def javascript(filename: str):
     # Explicit allowlist prevents unintentional file disclosure/path traversal.
-    allowed = {'common.js','home.js','auth.js','greenhouses.js','greenhouse.js','profile.js'}
+    allowed = {'common.js','home.js','auth.js','greenhouses.js','greenhouse.js','profile.js','analytics.js'}
     if filename not in allowed: raise HTTPException(404, 'File not found')
     return FileResponse(PAGES / 'js' / filename, media_type='application/javascript')

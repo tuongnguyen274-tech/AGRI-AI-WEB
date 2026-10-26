@@ -46,6 +46,9 @@ def build_dummy_zones():
                     {'metric': 'soil_moisture', 'value': 45 + plot_index * 4, 'unit': '%'},
                     {'metric': 'light_lux', 'value': 11000 + zone_index * 1200 + plot_index * 800, 'unit': 'lux'},
                     {'metric': 'soil_temperature', 'value': round(22 + zone_index * 0.7 + plot_index * 0.3, 1), 'unit': '°C'},
+                    {'metric': 'ph', 'value': round(6.0 + plot_index * 0.1, 2), 'unit': ''},
+                    {'metric': 'ec', 'value': round(1.4 + plot_index * 0.12, 2), 'unit': 'mS/cm'},
+                    {'metric': 'air_quality', 'value': 530 + zone_index * 28 + plot_index * 17, 'unit': 'raw'},
                 ],
             })
         zones.append({'id': f'zone-{zone_index}', 'name': f'Zone {zone_index}', 'plots': plots})
