@@ -8,7 +8,7 @@ Agri.ready.then(async user=>{
   const page=document.body.dataset.analyticsPage;
   const storageKey=`agri-gh-mode-${user.id}-${id}`;
   $('overview-link').href=`/greenhouses/${id}`;
-  [['nav-overview',`/greenhouses/${id}`],['nav-health',`/greenhouses/${id}/plant-health`],['nav-sensors',`/greenhouses/${id}/sensor-analytics`],['nav-alerts',`/greenhouses/${id}/alerts`]].forEach(([key,path])=>{$(key).href=path;if(path===location.pathname)$(key).classList.add('active')});
+  [['nav-overview',`/greenhouses/${id}`],['nav-health',`/greenhouses/${id}/plant-health`],['nav-sensors',`/greenhouses/${id}/sensor-analytics`],['nav-growth',`/greenhouses/${id}/growth-simulation`],['nav-assistant',`/greenhouses/${id}/ai-assistant`],['nav-devices',`/greenhouses/${id}/device-control`],['nav-alerts',`/greenhouses/${id}/alerts`],['nav-settings',`/greenhouses/${id}/settings`]].forEach(([key,path])=>{$(key).href=path;if(path===location.pathname)$(key).classList.add('active')});
   const mode=$('source-mode'),scope=$('scope-type'),zone=$('zone-picker'),plot=$('plot-picker');
   mode.value=sessionStorage.getItem(storageKey)==='real'?'real':'dummy';
   let scopes=null,history=null;

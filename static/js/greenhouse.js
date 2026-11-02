@@ -139,3 +139,6 @@ Agri.ready.then(async user => {
   });
   await refresh();
 });
+
+// v0.8.0 supplemental pages linked without modifying floor-plan rendering.
+Agri.ready.then(user=>{if(!user)return;const id=location.pathname.split('/')[2],nav=document.getElementById('greenhouse-analytics-nav');if(!nav)return;[['Growth simulation','growth-simulation'],['AI assistant','ai-assistant'],['Device control','device-control'],['Settings','settings']].forEach(([label,path])=>{const a=document.createElement('a');a.href=`/greenhouses/${id}/${path}`;a.textContent=label;nav.append(a);});});

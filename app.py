@@ -300,6 +300,17 @@ def css(): return FileResponse(PAGES / 'styles.css')
 @app.get('/js/{filename}')
 def javascript(filename: str):
     # Explicit allowlist prevents unintentional file disclosure/path traversal.
-    allowed = {'common.js','home.js','auth.js','greenhouses.js','greenhouse.js','profile.js','analytics.js'}
+    allowed = {'common.js','home.js','auth.js','greenhouses.js','greenhouse.js','profile.js','analytics.js','workspace.js'}
     if filename not in allowed: raise HTTPException(404, 'File not found')
     return FileResponse(PAGES / 'js' / filename, media_type='application/javascript')
+
+
+# v0.8.0: separate greenhouse workspace pages (read-only / safe demo)
+@app.get('/greenhouses/{greenhouse_id}/growth-simulation')
+def growth_simulation_page(greenhouse_id: int): return FileResponse(PAGES / 'growth-simulation.html')
+@app.get('/greenhouses/{greenhouse_id}/ai-assistant')
+def ai_assistant_page(greenhouse_id: int): return FileResponse(PAGES / 'ai-assistant.html')
+@app.get('/greenhouses/{greenhouse_id}/device-control')
+def device_control_page(greenhouse_id: int): return FileResponse(PAGES / 'device-control.html')
+@app.get('/greenhouses/{greenhouse_id}/settings')
+def settings_page(greenhouse_id: int): return FileResponse(PAGES / 'settings.html')
