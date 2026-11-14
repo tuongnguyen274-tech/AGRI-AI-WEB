@@ -12,6 +12,7 @@ Agri.ready.then(async user => {
   const zoneLayout = document.getElementById('zone-layout');
   const sensorCards = [...document.querySelectorAll('.overview-sensor-card')];
   const sensorMap = new Map(sensorCards.map(card => [card.dataset.metric, card]));
+  let latestReal = [];
 
   function openPlotAnalytics(zone, plot, number, state, mode) {
     const dialog = document.getElementById('plot-analytics');
@@ -29,8 +30,14 @@ Agri.ready.then(async user => {
         card.append(label,value); readings.append(card);
       }
     } else {
-      const notice = document.createElement('p'); notice.textContent = 'Real measurements are stored by the backend. Latest-reading integration is pending; no status is inferred from missing metrics.';
-      readings.append(notice);
+      const found = latestReal.filter(r => r.zone_id === zone.id && r.plot_id === plot.id);
+      if (!found.length) { const p=document.createElement('p');p.textContent='No measurements received for this plot.';readings.append(p); }
+      for (const r of found) {
+        const item=document.createElement('div');item.className='analytics-metric';
+        const name=document.createElement('small');name.textContent=r.metric.replaceAll('_',' ');
+        const value=document.createElement('strong');value.textContent=`${r.value} ${r.unit} · ${r.provenance} · ${r.status.toUpperCase()} · ${r.timestamp}`;
+        item.append(name,value);readings.append(item);
+      }
     }
     if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', '');
   }
@@ -45,12 +52,20 @@ Agri.ready.then(async user => {
     document.getElementById('generate-dummy').hidden = mode !== 'dummy';
     document.getElementById('create-pairing').hidden = mode !== 'real';
     sensorCards.forEach(card => { card.querySelector('.metric').textContent='—'; card.querySelector('.sensor-source').textContent='No data available'; });
+    latestReal=[];
     zoneLayout.textContent = 'Loading zones…';
     try {
       const data = await Agri.api(`/greenhouses/${id}/layout?mode=${mode}`);
       document.getElementById('device-status').textContent = mode === 'real'
         ? (data.devices.length ? `Paired devices: ${data.devices.map(d => d.hardware_id).join(', ')}` : 'No devices paired yet')
         : 'Demo preview — no IoT hardware required';
+      if (mode === 'real') {
+        const live = await Agri.api(`/greenhouses/${id}/telemetry/latest`);
+        latestReal=live.measurements;
+        document.getElementById('device-status').textContent=live.devices.length
+          ? live.devices.map(d=>`${d.hardware_id}: ${d.status.toUpperCase()}${d.last_seen_at ? ' (last seen '+d.last_seen_at+')' : ''}`).join(' · ')
+          : 'No devices paired yet';
+      }
       zoneLayout.replaceChildren();
       if (!data.zones.length) {
         zoneLayout.textContent = mode === 'dummy'
@@ -98,11 +113,20 @@ Agri.ready.then(async user => {
       }
       // Use exactly the same owner-scoped 30-day API as Plant Health and Sensor Analytics.
       // Never mix fallback HTML values with API data or pretend unavailable sensors have data.
-      const history = await Agri.api(`/greenhouses/${id}/analytics/history?mode=${encodeURIComponent(mode)}&scope=greenhouse&days=30`);
+      const history = mode === 'dummy' ? await Agri.api(`/greenhouses/${id}/analytics/history?mode=dummy&scope=greenhouse&days=30`) : null;
       for (const card of sensorCards) {
-        const reading = history.current?.[card.dataset.metric];
+        const reading = history?.current?.[card.dataset.metric];
         const valueEl = card.querySelector('.metric');
         const sourceEl = card.querySelector('.sensor-source');
+        if (mode === 'real') {
+          const fresh=latestReal.filter(r=>r.metric===card.dataset.metric && r.status==='fresh' && r.quality==='OK');
+          if (fresh.length) {
+            const value=fresh.reduce((sum,r)=>sum+r.value,0)/fresh.length;
+            valueEl.textContent=`${value.toLocaleString(undefined,{maximumFractionDigits:2})} ${fresh[0].unit}`;
+            sourceEl.textContent=`${fresh.some(r=>r.provenance==='SIMULATED')?'SIMULATED':'REAL'} · Fresh · ${fresh.length} plot(s)`;
+          } else { valueEl.textContent='—'; sourceEl.textContent=latestReal.some(r=>r.metric===card.dataset.metric)?'STALE / no fresh valid reading':'No valid reading'; }
+          continue;
+        }
         if (reading && reading.value !== null && reading.value !== undefined && Number.isFinite(Number(reading.value))) {
           const displayed = Number(reading.value).toLocaleString(undefined, {maximumFractionDigits:2});
           valueEl.textContent = `${displayed}${reading.unit ? ' ' + reading.unit : ''}`;

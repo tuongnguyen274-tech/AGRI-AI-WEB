@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 from database import User, Greenhouse, IoTDevice, DevicePairing, Zone, Plot, PlotMeasurement, db_session, init_db
+from telemetry import Telemetry, save_telemetry
 from dummy_database import DummyReading, DummyLayout, create_demo_reading, build_dummy_zones
 from sensor_database import SensorReading
 
@@ -64,11 +65,23 @@ def greenhouse_json(g): return {'id':g.id,'name':g.name,'location':g.location,'c
 async def security_headers(request:Request, call_next):
     if request.url.path.startswith('/api/') and request.method in ('POST','PUT','PATCH','DELETE'):
         # Custom header + same-origin policy prevents cross-site HTML-form CSRF.
-        if not (request.url.path == '/api/device/ingest' and request.headers.get('x-device-key')) and request.headers.get('x-agri-client') != 'web':
+        if not (request.url.path in ('/api/device/ingest', '/api/device/telemetry') and request.headers.get('x-device-key')) and request.headers.get('x-agri-client') != 'web':
             return Response('Missing request header',status_code=403)
-        origin=request.headers.get('origin')
-        if request.url.path != '/api/device/ingest' and origin and origin != f'{request.url.scheme}://{request.headers.get("host")}':
-            return Response('Invalid origin',status_code=403)
+
+            origin = request.headers.get('origin')
+
+            allowed_origins = {
+                f'{request.url.scheme}://{request.headers.get("host")}',
+                'https://method-merry-picked-months.trycloudflare.com',
+            }
+
+            if (
+                request.url.path != '/api/device/ingest'
+                and origin
+                and origin not in allowed_origins
+            ):
+                return Response('Invalid origin', status_code=403)
+
     response=await call_next(request)
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['Referrer-Policy']='strict-origin-when-cross-origin'
@@ -256,6 +269,45 @@ def device_ingest(body:IngestInput,request:Request,db:Session=Depends(db_session
     device.last_seen_at=datetime.now(timezone.utc)
     db.commit()
     return {'ok':True,'greenhouse_id':device.greenhouse_id,'measurements_saved':count}
+
+@app.post('/api/device/telemetry')
+def device_telemetry(body:Telemetry, request:Request, db:Session=Depends(db_session)):
+    key=request.headers.get('x-device-key','')
+    if len(key)<32: raise HTTPException(401,'Missing device key')
+    device=db.scalar(select(IoTDevice).where(IoTDevice.token_hash==token_digest(key)))
+    if device is None: raise HTTPException(401,'Unknown device key')
+    return save_telemetry(db,device,body)
+
+@app.get('/api/greenhouses/{greenhouse_id}/telemetry/latest')
+def latest_telemetry(greenhouse_id:int, user:User=Depends(current_user), db:Session=Depends(db_session)):
+    owned_greenhouse(greenhouse_id,user,db)
+    devices=db.scalars(select(IoTDevice).where(IoTDevice.greenhouse_id==greenhouse_id)).all()
+    result={}
+    for dev in devices:
+        seen=dev.last_seen_at
+        if seen and seen.tzinfo is None: seen=seen.replace(tzinfo=timezone.utc)
+        age=(datetime.now(timezone.utc)-seen).total_seconds() if seen else None
+        result[dev.id]={'hardware_id':dev.hardware_id,'last_seen_at':seen.isoformat() if seen else None,
+                        'status':'never_seen' if age is None else ('online' if age<=45 else 'stale')}
+    device_ids=list(result)
+    measurements=[]
+    if device_ids:
+        rows=db.scalars(select(PlotMeasurement).where(PlotMeasurement.device_id.in_(device_ids))
+                         .order_by(PlotMeasurement.recorded_at.desc(),PlotMeasurement.id.desc()).limit(5000)).all()
+        found=set()
+        for r in rows:
+            plot=db.get(Plot,r.plot_id)
+            zone=db.get(Zone,plot.zone_id) if plot else None
+            if not zone or zone.greenhouse_id!=greenhouse_id: continue
+            identity=(zone.external_id,plot.external_id,r.metric)
+            if identity in found: continue
+            found.add(identity)
+            ts=r.recorded_at.replace(tzinfo=timezone.utc) if r.recorded_at.tzinfo is None else r.recorded_at
+            age=(datetime.now(timezone.utc)-ts).total_seconds()
+            measurements.append({'zone_id':zone.external_id,'plot_id':plot.external_id,'metric':r.metric,
+                'value':r.value,'unit':r.unit,'quality':r.quality,'provenance':r.provenance,
+                'timestamp':ts.isoformat(),'status':'fresh' if -300<=age<=45 else 'stale'})
+    return {'source':'real','devices':list(result.values()),'measurements':measurements,'freshness_seconds':45}
 
 from analytics_api import make_router
 app.include_router(make_router(current_user))

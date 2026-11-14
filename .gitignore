@@ -33,3 +33,10 @@ Thumbs.db
 backups/
 *.dump
 *.sql.gz
+
+# MQTT secrets
+mqtt/config/passwords
+mqtt/config/passwords.backup
+mqtt/private/*
+!mqtt/private/.gitignore
+/mqtt/data/

@@ -5,7 +5,7 @@ create_all does not update existing tables.
 """
 import os
 from datetime import datetime, timezone
-from sqlalchemy import create_engine, String, ForeignKey, DateTime, UniqueConstraint
+from sqlalchemy import create_engine, String, ForeignKey, DateTime, UniqueConstraint, Boolean
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 DATABASE_URL = os.getenv('DATABASE_URL', 'sqlite:///./agri.db').replace('postgres://', 'postgresql+psycopg://', 1)
@@ -77,6 +77,19 @@ class PlotMeasurement(Base):
     value: Mapped[float] = mapped_column()
     unit: Mapped[str] = mapped_column(String(30), default='')
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    provenance: Mapped[str] = mapped_column(String(12), default='REAL', server_default='REAL')
+    quality: Mapped[str] = mapped_column(String(12), default='OK', server_default='OK')
+    message_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+class TelemetryReceipt(Base):
+    __tablename__ = 'telemetry_receipts'
+    __table_args__ = (UniqueConstraint('device_id', 'message_id', name='uq_telemetry_device_message'),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey('iot_devices.id', ondelete='CASCADE'), index=True)
+    message_id: Mapped[str] = mapped_column(String(100))
+    sequence: Mapped[int] = mapped_column()
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 def db_session():
     with SessionLocal() as db:

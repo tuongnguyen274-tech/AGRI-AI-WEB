@@ -1,0 +1,6 @@
+user agri_adapter
+topic read agri/v1/devices/+/telemetry
+
+# Replace ESP32-SIM-001 with actual individually provisioned device names.
+user agri_sim_001
+topic write agri/v1/devices/ESP32-SIM-001/telemetry
