@@ -6,7 +6,7 @@
   <title>Plant Growth | AGRI-AI</title>
   <link rel="stylesheet" href="/styles.css?v=0.11.5">
   <script defer src="/js/common.js?v=0.11.3"></script>
-  <script defer src="/js/growth.js?v=0.11.8"></script>
+  <script defer src="/js/growth.js?v=0.11.9"></script>
 </head>
 <body>
   <div id="site-header"></div>
@@ -52,6 +52,7 @@
     <section class="card growth-section">
       <h3>3. Weekly plant check</h3>
       <form id="checkin-form" class="growth-form">
+        <label>Crop<select id="checkin-crop-picker" aria-label="Crop for weekly check"><option value="">Select crop</option></select></label>
         <label>Date<input name="checked_on" type="date" required></label>
         <label>Plant height (cm)<input name="height_cm" type="number" min="0" step="0.1" placeholder="25"></label>
         <label>Plant condition
@@ -64,15 +65,17 @@
             <option value="1">Poor</option>
           </select>
         </label>
-        <button type="submit">Save check</button>
+        <button id="checkin-save" type="submit">Save check</button>
       </form>
+      <p id="checkin-message" role="status" aria-live="polite" class="muted"></p>
       <h4>Previous checks</h4>
-      <div id="checkin-list" class="growth-records">Select a crop.</div>
+      <div id="checkin-list" class="growth-records">Add a crop above to get started.</div>
     </section>
 
     <section class="card growth-section">
       <h3>4. Farming notes</h3>
       <form id="note-form" class="growth-form">
+        <label>Crop<select id="note-crop-picker" aria-label="Crop for farming note"><option value="">Select crop</option></select></label>
         <label>Date<input name="occurred_on" type="date" required></label>
         <label>Activity<select name="category">
           <option value="watering">Watering</option>
@@ -82,9 +85,10 @@
           <option value="other">Other</option>
         </select></label>
         <label class="growth-wide">Note<textarea name="text" rows="2" maxlength="2000" placeholder="What happened?" required></textarea></label>
-        <button type="submit">Save note</button>
+        <button id="note-save" type="submit">Save note</button>
       </form>
-      <div id="note-list" class="growth-records">Select a crop.</div>
+      <p id="note-message" role="status" aria-live="polite" class="muted"></p>
+      <div id="note-list" class="growth-records">Add a crop above to get started.</div>
     </section>
   </main>
 </body>

@@ -20,6 +20,7 @@ Agri.ready.then(async function startGrowth(user) {
 
   let batches = [];
   let plots = [];
+  const cropPickers = ['batch-picker', 'checkin-crop-picker', 'note-crop-picker'];
 
   get('overview-link').href = greenhouseUrl;
   for (const [formId, field] of [
@@ -40,6 +41,22 @@ Agri.ready.then(async function startGrowth(user) {
   function selectedBatch() {
     return batches.find(batch => String(batch.id) === get('batch-picker').value);
   }
+
+  function syncCropPickers(value) {
+    for (const id of cropPickers) {
+      get(id).value = value;
+    }
+    const hasCrop = Boolean(value);
+    get('checkin-save').disabled = !hasCrop;
+    get('note-save').disabled = !hasCrop;
+    get('stage-save').disabled = !hasCrop;
+    get('batch-delete').disabled = !hasCrop;
+  }
+
+  function showFormMessage(form, text) {
+    get(`${form}-message`).textContent = text;
+  }
+
 
   function updatePlotOptions() {
     const select = get('batch-plot');
@@ -69,8 +86,8 @@ Agri.ready.then(async function startGrowth(user) {
   async function loadRecords() {
     const batch = selectedBatch();
     if (!batch) {
-      get('checkin-list').textContent = 'Select a crop.';
-      get('note-list').textContent = 'Select a crop.';
+      get('checkin-list').textContent = 'Add a crop above to get started.';
+      get('note-list').textContent = 'Add a crop above to get started.';
       return;
     }
 
@@ -89,17 +106,17 @@ Agri.ready.then(async function startGrowth(user) {
   async function loadBatches(selectId = null) {
     const previous = selectId || get('batch-picker').value;
     batches = (await api('/batches')).batches;
-    const select = get('batch-picker');
-    select.replaceChildren();
-    addOption(select, '', 'Select crop');
-    for (const batch of batches) {
-      addOption(select, batch.id, `${batch.crop} · ${batch.planted_on}`);
+    for (const id of cropPickers) {
+      const select = get(id);
+      select.replaceChildren();
+      addOption(select, '', batches.length ? 'Select crop' : 'Add a crop first');
+      for (const batch of batches) {
+        addOption(select, batch.id, `${batch.crop} · ${batch.planted_on}`);
+      }
     }
-    if (batches.some(batch => String(batch.id) === String(previous))) {
-      select.value = String(previous);
-    } else if (batches.length) {
-      select.value = String(batches[0].id);
-    }
+    const selected = batches.some(batch => String(batch.id) === String(previous))
+      ? String(previous) : batches.length ? String(batches[0].id) : '';
+    syncCropPickers(selected);
     await loadRecords();
   }
 
@@ -113,8 +130,13 @@ Agri.ready.then(async function startGrowth(user) {
   }
 
   get('batch-zone').addEventListener('change', updatePlotOptions);
-  get('batch-picker').addEventListener('change', () =>
-    loadRecords().catch(error => message(error.message)));
+  for (const id of cropPickers) {
+    get(id).addEventListener('change', event => {
+      syncCropPickers(event.target.value);
+      loadRecords().catch(error => message(error.message));
+    });
+  }
+  syncCropPickers('');
 
   get('batch-form').addEventListener('submit', event => {
     event.preventDefault();
@@ -161,13 +183,13 @@ Agri.ready.then(async function startGrowth(user) {
     }
   });
 
-  get('checkin-form').addEventListener('submit', event => {
+  get('checkin-form').addEventListener('submit', async event => {
     event.preventDefault();
     const batch = selectedBatch();
-    if (!batch) return message('Choose a crop first.');
+    if (!batch) return showFormMessage('checkin', 'Add or select a crop first.');
     const fields = Object.fromEntries(new FormData(event.currentTarget));
     if (!fields.height_cm && !fields.health_score) {
-      return message('Enter plant height or condition.');
+      return showFormMessage('checkin', 'Enter plant height or condition.');
     }
     const values = {
       checked_on: fields.checked_on,
@@ -175,26 +197,43 @@ Agri.ready.then(async function startGrowth(user) {
       height_cm: fields.height_cm ? Number(fields.height_cm) : null,
       health_score: fields.health_score ? Number(fields.health_score) : null
     };
-    save(async () => {
+    const button = get('checkin-save');
+    button.disabled = true;
+    showFormMessage('checkin', 'Saving...');
+    try {
       await api(`/batches/${batch.id}/checkins`, {
         method: 'POST', body: JSON.stringify(values)
       });
       await loadRecords();
-    }, 'Plant check saved.');
+      showFormMessage('checkin', 'Weekly plant check saved.');
+    } catch (error) {
+      showFormMessage('checkin', error.message);
+    } finally {
+      button.disabled = false;
+    }
   });
 
-  get('note-form').addEventListener('submit', event => {
+  get('note-form').addEventListener('submit', async event => {
     event.preventDefault();
     const batch = selectedBatch();
-    if (!batch) return message('Choose a crop first.');
+    if (!batch) return showFormMessage('note', 'Add or select a crop first.');
     const form = event.currentTarget;
-    save(async () => {
+    const values = Object.fromEntries(new FormData(form));
+    const button = get('note-save');
+    button.disabled = true;
+    showFormMessage('note', 'Saving...');
+    try {
       await api(`/batches/${batch.id}/notes`, {
-        method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(form)))
+        method: 'POST', body: JSON.stringify(values)
       });
-      form.elements.text.value = '';
+      form.elements.namedItem('text').value = '';
       await loadRecords();
-    }, 'Note saved.');
+      showFormMessage('note', 'Farming note saved.');
+    } catch (error) {
+      showFormMessage('note', error.message);
+    } finally {
+      button.disabled = false;
+    }
   });
 
   try {
