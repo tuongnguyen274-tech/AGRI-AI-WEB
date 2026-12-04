@@ -1,0 +1,17 @@
+services:
+  control:
+    build: .
+    command: ["python", "control_worker.py"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://agri:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/agri
+      MQTT_HOST: mqtt
+      MQTT_ADAPTER_USERNAME: agri_adapter
+      MQTT_ADAPTER_PASSWORD_FILE: /run/agri_secrets/adapter_password
+    volumes:
+      - ./mqtt/private:/run/agri_secrets:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      mqtt:
+        condition: service_started
+    restart: unless-stopped

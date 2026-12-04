@@ -29,6 +29,7 @@ class Greenhouse(Base):
     __tablename__ = 'greenhouses'
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey('users.id'), index=True)
+    is_simulator: Mapped[bool] = mapped_column(default=False, nullable=False)
     name: Mapped[str] = mapped_column(String(100))
     location: Mapped[str] = mapped_column(String(150), default='')
     crop: Mapped[str] = mapped_column(String(100), default='')
@@ -81,6 +82,21 @@ class PlotMeasurement(Base):
     quality: Mapped[str] = mapped_column(String(12), default='OK', server_default='OK')
     message_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+class SensorQualityEvent(Base):
+    """Append-only sensor state events, including INVALID/MISSING (null value)."""
+    __tablename__ = 'sensor_quality_events'
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey('iot_devices.id', ondelete='CASCADE'), index=True)
+    plot_id: Mapped[int] = mapped_column(ForeignKey('plots.id', ondelete='CASCADE'), index=True)
+    metric: Mapped[str] = mapped_column(String(60))
+    value: Mapped[float | None] = mapped_column(nullable=True)
+    unit: Mapped[str] = mapped_column(String(30), default='')
+    quality: Mapped[str] = mapped_column(String(12))
+    provenance: Mapped[str] = mapped_column(String(12))
+    message_id: Mapped[str] = mapped_column(String(100))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 class TelemetryReceipt(Base):
     __tablename__ = 'telemetry_receipts'

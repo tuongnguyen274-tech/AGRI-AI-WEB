@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from database import Greenhouse, IoTDevice, Zone, Plot, PlotMeasurement, TelemetryReceipt
+from database import Greenhouse, IoTDevice, Zone, Plot, PlotMeasurement, TelemetryReceipt, SensorQualityEvent
 
 IDENT = r'^[A-Za-z0-9_-]+$'
 METRICS = {
@@ -67,6 +67,13 @@ def save_telemetry(db, device: IoTDevice, incoming: Telemetry):
         raise HTTPException(422, 'Simulator device must remain SIMULATED')
     if not db.get(Greenhouse, device.greenhouse_id):
         raise HTTPException(403, 'Paired greenhouse not found')
+    # Do not let virtual MQTT hardware impersonate or mix with physical devices.
+    if incoming.simulated != device.hardware_id.startswith('ESP32-SIM-'):
+        raise HTTPException(422, 'SIMULATED provenance must match provisioned hardware identity')
+    others = db.scalars(select(IoTDevice.hardware_id).where(
+        IoTDevice.greenhouse_id == device.greenhouse_id, IoTDevice.id != device.id)).all()
+    if any(other.startswith('ESP32-SIM-') != incoming.simulated for other in others):
+        raise HTTPException(409, 'Do not mix virtual ESP32 and physical devices in one greenhouse')
     already = db.scalar(select(TelemetryReceipt.id).where(
         TelemetryReceipt.device_id == device.id, TelemetryReceipt.message_id == incoming.message_id))
     if already is not None:
@@ -85,14 +92,34 @@ def save_telemetry(db, device: IoTDevice, incoming: Telemetry):
             db.add(plot); db.flush()
         count = 0
         for name, reading in incoming.metrics.items():
-            if reading.quality != 'OK': continue  # Never store null or invalid as zero.
             canonical, _, _, _ = METRICS[name]
+            db.add(SensorQualityEvent(device_id=device.id, plot_id=plot.id, metric=canonical,
+                value=reading.value, unit=reading.unit, quality=reading.quality,
+                provenance='SIMULATED' if incoming.simulated else 'REAL',
+                message_id=incoming.message_id, recorded_at=incoming.timestamp))
+            if reading.quality != 'OK': continue  # Invalid/missing stay null in event log.
             db.add(PlotMeasurement(device_id=device.id, plot_id=plot.id, metric=canonical,
                 value=reading.value, unit=reading.unit, recorded_at=incoming.timestamp,
                 provenance='SIMULATED' if incoming.simulated else 'REAL', quality=reading.quality,
                 message_id=incoming.message_id, received_at=datetime.now(timezone.utc)))
             count += 1
         device.last_seen_at = datetime.now(timezone.utc)
+        # Persist actual threshold/quality alerts in the same transaction.
+        from alert_service import measurement_alert
+        from operations import MqttEvent
+        for key, reading in incoming.metrics.items():
+            metric_id = METRICS[key][0]
+            measurement_alert(db, device.greenhouse_id, 'real', metric_id,
+                              reading.value, reading.quality,
+                              incoming.zone_id, incoming.plot_id, device.id,
+                              'SIMULATED' if incoming.simulated else 'REAL')
+        db.add(MqttEvent(greenhouse_id=device.greenhouse_id, device_id=device.id,
+             direction='RX', topic=f'agri/v1/devices/{device.hardware_id}/telemetry',
+             event_type='sensor_telemetry', qos=1, message_id=incoming.message_id,
+             source='SIMULATED' if incoming.simulated else 'REAL',
+             processing_status='accepted', payload={'zone_id':incoming.zone_id,
+             'plot_id':incoming.plot_id,'quality':{k:r.quality for k,r in incoming.metrics.items()},
+             'sequence':incoming.sequence}))
         db.commit()
         return {'ok': True, 'duplicate': False, 'measurements_saved': count, 'greenhouse_id': device.greenhouse_id}
     except IntegrityError:

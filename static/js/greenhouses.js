@@ -11,11 +11,13 @@ async function refreshGreenhouses() {
     const card = document.createElement('article');
     card.className = 'card ghcard';
     const info = document.createElement('div');
-    info.innerHTML = `<div class="ghicon">🏡</div><h3>${Agri.escape(greenhouse.name)}</h3><p class="muted">${Agri.escape(greenhouse.location || 'Location not set')} · ${Agri.escape(greenhouse.crop || 'Crop not set')}</p><span class="badge">Workspace active</span>`;
+    info.innerHTML = `<div class="ghicon">🏡</div><h3>${Agri.escape(greenhouse.name)}</h3><p class="muted">${Agri.escape(greenhouse.location || 'Location not set')} · ${Agri.escape(greenhouse.crop || 'Crop not set')}</p><span class="badge">${greenhouse.is_simulator ? 'SIMULATOR · Permanent' : 'REAL · Hardware greenhouse'}</span>`;
     const actions = document.createElement('div');
     actions.className = 'cardbottom';
     const remove = document.createElement('button');
     remove.className = 'secondary'; remove.textContent = 'Delete';
+    remove.hidden = greenhouse.is_simulator;
+    remove.disabled = greenhouse.is_simulator;
     remove.addEventListener('click', async () => {
       if (!confirm('Delete this greenhouse?')) return;
       try { await Agri.api('/greenhouses/' + greenhouse.id, {method:'DELETE'}); await refreshGreenhouses(); }

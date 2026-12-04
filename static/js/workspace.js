@@ -1,50 +1,337 @@
-// AGRI-AI v0.8.0 — New greenhouse workspace pages. No actuator commands are sent.
-Agri.ready.then(async user=>{
- if(!user){location.replace('/login');return;}
- const id=location.pathname.split('/')[2],page=document.body.dataset.workspace,$=x=>document.getElementById(x);
- const routes={overview:'',health:'/plant-health',sensors:'/sensor-analytics',growth:'/growth-simulation',assistant:'/ai-assistant',devices:'/device-control',alerts:'/alerts',settings:'/settings'};
- Object.entries(routes).forEach(([key,path])=>{const a=document.querySelector(`[data-link="${key}"]`);if(a){a.href=`/greenhouses/${id}${path}`;if(location.pathname===a.pathname)a.classList.add('active');}});
- $('overview-link').href=`/greenhouses/${id}`;
- const mode=$('source-mode'),scope=$('scope-type'),zone=$('zone-picker'),plot=$('plot-picker');
- const modeKey=`agri-gh-mode-${user.id}-${id}`,settingKey=`agri-preferences-${user.id}-${id}`;
- const settings=JSON.parse(localStorage.getItem(settingKey)||'{}');mode.value=sessionStorage.getItem(modeKey)||settings.mode||'dummy';
- let greenhouse,scopes,history;
- function optionize(el,items){el.replaceChildren(...items.map(v=>{const o=document.createElement('option');o.value=v.id;o.textContent=v.name;return o;}));}
- function updatePlots(){optionize(plot,scopes.plots.filter(p=>p.zone_id===zone.value));$('zone-control').hidden=scope.value==='greenhouse';$('plot-control').hidden=scope.value!=='plot';}
- const params=()=>new URLSearchParams({mode:mode.value,scope:scope.value,zone_id:zone.value||'',plot_id:plot.value||'',days:'30'});
- function value(v){return v?.value==null?'No data':`${v.value} ${v.unit||''}`.trim();}
- const escape=Agri.escape;
- function draw(svg,points){const a=points.map((x,i)=>({...x,i})).filter(x=>x.value!=null);if(!a.length){svg.textContent='No historical data for this sensor.';return;}
- const values=a.map(x=>x.value),min=Math.min(...values),max=Math.max(...values),lo=min===max?min-1:min,hi=min===max?max+1:max;
- let paths=[],segment=[];points.forEach((x,i)=>{if(x.value==null){if(segment.length)paths.push(segment.join(' '));segment=[];}else segment.push(`${32+i*17},${175-140*(x.value-lo)/(hi-lo)}`);});if(segment.length)paths.push(segment.join(' '));
- svg.innerHTML=`<svg role="img" aria-label="30-day sensor trend" viewBox="0 0 555 210"><line x1="32" y1="175" x2="530" y2="175" stroke="#b9d0a9"/>${paths.map(p=>`<polyline points="${p}" stroke="#73a638" stroke-width="3" fill="none"/>`).join('')}<text x="2" y="20" font-size="12">${hi.toFixed(1)}</text><text x="2" y="180" font-size="12">${lo.toFixed(1)}</text><text x="32" y="202" font-size="11">${points[0].date.slice(5)}</text><text x="476" y="202" font-size="11">${points.at(-1).date.slice(5)}</text></svg>`;
- }
- const available=()=>Object.entries(history.current).filter(([,v])=>v.value!=null);
- function refreshPage(){if(page==='growth-simulation'){
-  const keys=available();$('growth-kpis').innerHTML=[['Available metrics',keys.length],['Reported plots',history.plot_count],['History window','30 days']].map(([k,v])=>`<article class="analytics-tile"><small>${escape(k)}</small><strong>${escape(v)}</strong></article>`).join('');
-  const select=$('growth-metric'),prior=select.value;optionize(select,scopes.metrics);if(scopes.metrics.some(m=>m.id===prior))select.value=prior;
-  const render=()=>draw($('growth-chart'),history.historical[select.value]||[]);select.onchange=render;render();
-  $('scenario-run').onclick=()=>{const t=Number($('scenario-temp').value),l=Number($('scenario-light').value);if(!Number.isFinite(t)||!Number.isFinite(l)||Math.abs(t)>5||Math.abs(l)>50){$('scenario-result').textContent='Enter adjustments within the displayed ranges.';return;}
-   const current=history.current.air_temperature?.value;const lux=history.current.light_lux?.value;
-   $('scenario-result').textContent=`Illustrative scenario: temperature ${current==null?'unavailable':(current+t).toFixed(1)+' °C'}, light ${lux==null?'unavailable':Math.round(lux*(1+l/100))+' lux'}. This is arithmetic only, not a plant growth forecast.`;};
- }else if(page==='ai-assistant'){
-  $('assistant-context').innerHTML=available().map(([k,v])=>`<div class="health-row"><span>${escape(scopes.metrics.find(m=>m.id===k)?.label||k)}</span><strong>${escape(value(v))}</strong></div>`).join('')||'<p>No measurements yet.</p>';
- }else if(page==='device-control'){
-   $('device-kpis').innerHTML=[['Source',mode.value==='dummy'?'Simulated':'Real'],['Plots in selection',history.plot_count],['Available sensors',available().length]].map(([k,v])=>`<article class="analytics-tile"><small>${escape(k)}</small><strong>${escape(v)}</strong></article>`).join('');
-   $('device-readings').innerHTML=available().map(([k,v])=>`<div><span>${escape(scopes.metrics.find(m=>m.id===k)?.label||k)}</span><strong>${escape(value(v))}</strong></div>`).join('')||'<p>Waiting for sensor data.</p>';
- }else if(page==='settings'){$('setting-gh').textContent=`${greenhouse.name} · ${greenhouse.crop||'Crop not specified'}`;}
- }
- async function refresh(){try{$('page-error').textContent='';history=await Agri.api(`/greenhouses/${id}/analytics/history?${params()}`);$('source-indicator').textContent=mode.value==='dummy'?'DEMO · SIMULATED':'REAL DATA';refreshPage();}catch(e){$('page-error').textContent=e.message;}}
- async function loadScopes(){scopes=await Agri.api(`/greenhouses/${id}/analytics/scopes?mode=${mode.value}`);optionize(zone,scopes.zones);updatePlots();}
- mode.onchange=async()=>{sessionStorage.setItem(modeKey,mode.value);try{await loadScopes();await refresh();}catch(e){$('page-error').textContent=e.message;}};
- scope.onchange=()=>{updatePlots();refresh();};zone.onchange=()=>{updatePlots();refresh();};plot.onchange=refresh;
- try{const result=await Agri.api(`/greenhouses/${id}`);greenhouse=result.greenhouse;$('greenhouse-context').textContent=`${greenhouse.name} · ${greenhouse.crop||'Crop not specified'}`;await loadScopes();await refresh();}
- catch(e){$('page-error').textContent=e.message;return;}
- if(page==='ai-assistant'){
-   const historyEl=$('chat-history');function add(role,msg){const item=document.createElement('p');item.className='workspace-message '+(role==='You'?'from-user':'from-assistant');item.textContent=`${role}: ${msg}`;historyEl.append(item);historyEl.scrollTop=historyEl.scrollHeight;}
-   add('Assistant','I can summarize current sensor readings and missing data. I cannot diagnose disease or control equipment.');
-   $('chat-form').onsubmit=e=>{e.preventDefault();const q=$('chat-question').value.trim();if(!q)return;add('You',q);const vals=available();let answer;if(!vals.length)answer='No measurements for the selected source and scope. Check that your device is paired or generate dummy data.';else{const summary=vals.map(([key,v])=>`${scopes.metrics.find(m=>m.id===key)?.label||key}: ${value(v)}`).join('; ');answer=`Available measurements: ${summary}. `+ (vals.some(([,v])=>v.status==='critical')?'Some measurements are outside demonstration reference ranges; check the detailed Plant Health page.':'No measured parameter is currently flagged outside the demonstration reference ranges.');answer+=' MQ135 remains unclassified without calibration.';}add('Assistant',answer);$('chat-question').value='';};
-   $('chat-clear').onclick=()=>{historyEl.replaceChildren();add('Assistant','Conversation cleared in this browser.');};
- }
- if(page==='settings'){$('setting-temp').value=settings.temp||'C';$('setting-source').value=settings.mode||'dummy';$('settings-save').onclick=()=>{localStorage.setItem(settingKey,JSON.stringify({temp:$('setting-temp').value,mode:$('setting-source').value}));$('settings-message').textContent='Saved in this browser. Temperature-unit display conversion is not yet enabled on the analytics pages.';};}
+/*
+ * AGRI-AI Workspace Pages
+ * -----------------------
+ * Shared by Growth Simulation, AI Assistant, Device Control, and Settings.
+ * The selected page is identified by the <body data-workspace="..."> tag.
+ *
+ * Actual hardware control is NOT enabled in this script.
+ */
+
+Agri.ready.then(async function startWorkspace(user) {
+  if (!user) {
+    window.location.replace('/login');
+    return;
+  }
+
+  const greenhouseId = window.location.pathname.split('/')[2];
+  const page = document.body.dataset.workspace;
+  const get = id => document.getElementById(id);
+  const escape = Agri.escape;
+
+  const sourceMode = get('source-mode');
+  const scope = get('scope-type');
+  const zone = get('zone-picker');
+  const plot = get('plot-picker');
+
+  const modeKey = `agri-gh-mode-${user.id}-${greenhouseId}`;
+  const preferencesKey = `agri-preferences-${user.id}-${greenhouseId}`;
+  const preferences = JSON.parse(localStorage.getItem(preferencesKey) || '{}');
+
+  // Monitoring mode belongs to the greenhouse, not localStorage.
+  sourceMode.value = 'real';
+
+  let greenhouse = null;
+  let scopes = null;
+  let history = null;
+
+  // -------------------------------------------------------------------
+  // 1. NAVIGATION AND FILTERS
+  // -------------------------------------------------------------------
+  get('overview-link').href = `/greenhouses/${greenhouseId}`;
+
+  function setOptions(select, entries) {
+    select.replaceChildren();
+    for (const entry of entries) {
+      const option = document.createElement('option');
+      option.value = entry.id;
+      option.textContent = entry.name;
+      select.append(option);
+    }
+  }
+
+  function updatePlotOptions() {
+    setOptions(plot, scopes.plots.filter(item => item.zone_id === zone.value));
+    get('zone-control').hidden = scope.value === 'greenhouse';
+    get('plot-control').hidden = scope.value !== 'plot';
+  }
+
+  function historyQuery() {
+    return new URLSearchParams({
+      mode: sourceMode.value,
+      scope: scope.value,
+      zone_id: zone.value || '',
+      plot_id: plot.value || '',
+      days: '30'
+    });
+  }
+
+  async function loadScopes() {
+    scopes = await Agri.api(
+      `/greenhouses/${greenhouseId}/analytics/scopes?mode=${sourceMode.value}`
+    );
+    setOptions(zone, scopes.zones);
+    updatePlotOptions();
+  }
+
+  // -------------------------------------------------------------------
+  // 2. SHARED SENSOR DISPLAY HELPERS
+  // -------------------------------------------------------------------
+  function measurementText(reading) {
+    return reading?.value == null
+      ? 'No data'
+      : `${reading.value} ${reading.unit || ''}`.trim();
+  }
+
+  function metricLabel(metricKey) {
+    return scopes.metrics.find(metric => metric.id === metricKey)?.label || metricKey;
+  }
+
+  function availableReadings() {
+    return Object.entries(history.current).filter(([, reading]) => reading.value != null);
+  }
+
+  function drawLineChart(target, points) {
+    const available = points
+      .map((point, index) => ({ ...point, index }))
+      .filter(point => point.value != null);
+
+    if (!available.length) {
+      target.textContent = 'No historical data for this sensor.';
+      return;
+    }
+
+    const values = available.map(point => point.value);
+    const minimum = Math.min(...values);
+    const maximum = Math.max(...values);
+    const low = minimum === maximum ? minimum - 1 : minimum;
+    const high = minimum === maximum ? maximum + 1 : maximum;
+
+    // A null value breaks the line instead of being drawn as zero.
+    const segments = [];
+    let current = [];
+    points.forEach((point, index) => {
+      if (point.value == null) {
+        if (current.length) segments.push(current.join(' '));
+        current = [];
+      } else {
+        current.push(`${32 + index * 17},${175 - 140 * (point.value - low) / (high - low)}`);
+      }
+    });
+    if (current.length) segments.push(current.join(' '));
+
+    target.innerHTML = `
+      <svg role="img" aria-label="30-day sensor trend" viewBox="0 0 555 210">
+        <line x1="32" y1="175" x2="530" y2="175" stroke="#b9d0a9"/>
+        ${segments.map(segment => `<polyline points="${segment}" stroke="#73a638" stroke-width="3" fill="none"/>`).join('')}
+        <text x="2" y="20" font-size="12">${high.toFixed(1)}</text>
+        <text x="2" y="180" font-size="12">${low.toFixed(1)}</text>
+        <text x="32" y="202" font-size="11">${escape(points[0].date.slice(5))}</text>
+        <text x="476" y="202" font-size="11">${escape(points.at(-1).date.slice(5))}</text>
+      </svg>
+    `;
+  }
+
+  function statisticCard(label, value) {
+    return `
+      <article class="analytics-tile">
+        <small>${escape(label)}</small>
+        <strong>${escape(value)}</strong>
+      </article>
+    `;
+  }
+
+  // -------------------------------------------------------------------
+  // 3. GROWTH SIMULATION PAGE
+  // -------------------------------------------------------------------
+  function renderGrowthPage() {
+    get('growth-kpis').innerHTML = [
+      ['Available metrics', availableReadings().length],
+      ['Reported plots', history.plot_count],
+      ['History window', '30 days']
+    ].map(([label, value]) => statisticCard(label, value)).join('');
+
+    const metricSelect = get('growth-metric');
+    const previous = metricSelect.value;
+    setOptions(metricSelect, scopes.metrics);
+    if (scopes.metrics.some(metric => metric.id === previous)) {
+      metricSelect.value = previous;
+    }
+
+    function refreshChart() {
+      drawLineChart(get('growth-chart'), history.historical[metricSelect.value] || []);
+    }
+    metricSelect.onchange = refreshChart;
+    refreshChart();
+
+    get('scenario-run').onclick = () => {
+      const temperatureAdjustment = Number(get('scenario-temp').value);
+      const lightAdjustment = Number(get('scenario-light').value);
+
+      if (!Number.isFinite(temperatureAdjustment) ||
+          !Number.isFinite(lightAdjustment) ||
+          Math.abs(temperatureAdjustment) > 5 ||
+          Math.abs(lightAdjustment) > 50) {
+        get('scenario-result').textContent = 'Enter adjustments within the displayed ranges.';
+        return;
+      }
+
+      const temperature = history.current.air_temperature?.value;
+      const lux = history.current.light_lux?.value;
+      const predictedTemperature = temperature == null
+        ? 'unavailable' : `${(temperature + temperatureAdjustment).toFixed(1)} °C`;
+      const predictedLight = lux == null
+        ? 'unavailable' : `${Math.round(lux * (1 + lightAdjustment / 100))} lux`;
+
+      get('scenario-result').textContent =
+        `Illustrative scenario: temperature ${predictedTemperature}, light ${predictedLight}. ` +
+        'This is arithmetic only, not a plant growth forecast.';
+    };
+  }
+
+  // -------------------------------------------------------------------
+  // 4. AI ASSISTANT PAGE (RULE-BASED PROTOTYPE ONLY)
+  // -------------------------------------------------------------------
+  function renderAssistantContext() {
+    get('assistant-context').innerHTML = availableReadings().map(([metricId, reading]) => `
+      <div class="health-row">
+        <span>${escape(metricLabel(metricId))}</span>
+        <strong>${escape(measurementText(reading))}</strong>
+      </div>
+    `).join('') || '<p>No measurements yet.</p>';
+  }
+
+  function setupAssistantChat() {
+    const messages = get('chat-history');
+
+    function addMessage(role, text) {
+      const paragraph = document.createElement('p');
+      paragraph.className = 'workspace-message ' +
+        (role === 'You' ? 'from-user' : 'from-assistant');
+      paragraph.textContent = `${role}: ${text}`;
+      messages.append(paragraph);
+      messages.scrollTop = messages.scrollHeight;
+    }
+
+    addMessage('Assistant',
+      'I can summarize current sensor readings and missing data. ' +
+      'I cannot diagnose disease or control equipment.');
+
+    get('chat-form').onsubmit = event => {
+      event.preventDefault();
+      const question = get('chat-question').value.trim();
+      if (!question) return;
+      addMessage('You', question);
+
+      const readings = availableReadings();
+      let answer;
+      if (!readings.length) {
+        answer = 'No measurements for the selected source and scope. ' +
+          'Check that your device is paired or generate dummy data.';
+      } else {
+        const summary = readings.map(([id, reading]) =>
+          `${metricLabel(id)}: ${measurementText(reading)}`
+        ).join('; ');
+        answer = `Available measurements: ${summary}. `;
+        answer += readings.some(([, reading]) => reading.status === 'critical')
+          ? 'Some measurements are outside demonstration reference ranges; check the detailed Plant Health page.'
+          : 'No measured parameter is currently flagged outside the demonstration reference ranges.';
+        answer += ' MQ135 remains unclassified without calibration.';
+      }
+
+      addMessage('Assistant', answer);
+      get('chat-question').value = '';
+    };
+
+    get('chat-clear').onclick = () => {
+      messages.replaceChildren();
+      addMessage('Assistant', 'Conversation cleared in this browser.');
+    };
+  }
+
+  // -------------------------------------------------------------------
+  // 5. DEVICE CONTROL PAGE (DISPLAY ONLY)
+  // -------------------------------------------------------------------
+  function renderDevicePage() {
+    get('device-kpis').innerHTML = [
+      ['Source', sourceMode.value === 'dummy' ? 'Simulated' : 'Real'],
+      ['Plots in selection', history.plot_count],
+      ['Available sensors', availableReadings().length]
+    ].map(([label, value]) => statisticCard(label, value)).join('');
+
+    get('device-readings').innerHTML = availableReadings().map(([metricId, reading]) => `
+      <div><span>${escape(metricLabel(metricId))}</span>
+      <strong>${escape(measurementText(reading))}</strong></div>
+    `).join('') || '<p>Waiting for sensor data.</p>';
+  }
+
+  // -------------------------------------------------------------------
+  // 6. SETTINGS: BROWSER-LOCAL DISPLAY PREFERENCES
+  // -------------------------------------------------------------------
+  function setupBrowserSettings() {
+    get('setting-temp').value = preferences.temp || 'C';
+    // Monitoring source is fixed; only display preferences remain editable.
+    get('settings-save').onclick = () => {
+      localStorage.setItem(preferencesKey, JSON.stringify({
+        temp: get('setting-temp').value
+      }));
+      get('settings-message').textContent =
+        'Saved in this browser. Temperature-unit display conversion is not yet enabled on the analytics pages.';
+    };
+  }
+
+  // -------------------------------------------------------------------
+  // 7. SELECT PAGE, FETCH DATA, AND CONNECT FILTERS
+  // -------------------------------------------------------------------
+  function renderCurrentPage() {
+    if (page === 'growth-simulation') renderGrowthPage();
+    else if (page === 'ai-assistant') renderAssistantContext();
+    else if (page === 'device-control') renderDevicePage();
+    else if (page === 'settings') {
+      get('setting-gh').textContent =
+        `${greenhouse.name} · ${greenhouse.crop || 'Crop not specified'}`;
+    }
+  }
+
+  async function refresh() {
+    try {
+      get('page-error').textContent = '';
+      history = await Agri.api(
+        `/greenhouses/${greenhouseId}/analytics/history?${historyQuery()}`
+      );
+      get('source-indicator').textContent = sourceMode.value === 'dummy'
+        ? 'DEMO · SIMULATED' : 'REAL DATA';
+      renderCurrentPage();
+    } catch (error) {
+      get('page-error').textContent = error.message;
+    }
+  }
+
+  sourceMode.addEventListener('change', async () => {
+    sessionStorage.setItem(modeKey, sourceMode.value);
+    try {
+      await loadScopes();
+      await refresh();
+    } catch (error) {
+      get('page-error').textContent = error.message;
+    }
+  });
+  scope.addEventListener('change', () => { updatePlotOptions(); refresh(); });
+  zone.addEventListener('change', () => { updatePlotOptions(); refresh(); });
+  plot.addEventListener('change', refresh);
+
+  try {
+    const result = await Agri.api(`/greenhouses/${greenhouseId}`);
+    greenhouse = result.greenhouse;
+    sourceMode.value = greenhouse.is_simulator ? 'dummy' : 'real';
+    get('greenhouse-context').textContent =
+      `${greenhouse.name} · ${greenhouse.crop || 'Crop not specified'}`;
+    await loadScopes();
+    await refresh();
+  } catch (error) {
+    get('page-error').textContent = error.message;
+    return;
+  }
+
+  if (page === 'ai-assistant') setupAssistantChat();
+  if (page === 'settings') setupBrowserSettings();
 });

@@ -3,16 +3,184 @@
 Agri.ready.then(async user => {
   if (!user) return location.replace('/login');
   const id = location.pathname.split('/').filter(Boolean).at(-1);
-  const nav=document.getElementById('greenhouse-analytics-nav');
-  if(nav){nav.innerHTML=`<a href="/greenhouses/${id}">Overview</a><a href="/greenhouses/${id}/plant-health">Plant health</a><a href="/greenhouses/${id}/sensor-analytics">Sensor analytics</a><a href="/greenhouses/${id}/alerts">Alerts</a>`;}
   const modeSelect = document.getElementById('sensor-mode');
   const key = `agri-gh-mode-${user.id}-${id}`;
-  modeSelect.value = sessionStorage.getItem(key) === 'real' ? 'real' : 'dummy';
+  // Greenhouse data source is fixed by its backend type, not browser preferences.
+  const greenhouseInfo = await Agri.api(`/greenhouses/${id}`);
+  modeSelect.value = greenhouseInfo.greenhouse.is_simulator ? 'dummy' : 'real';
   const status = document.getElementById('demo-status');
   const zoneLayout = document.getElementById('zone-layout');
   const sensorCards = [...document.querySelectorAll('.overview-sensor-card')];
   const sensorMap = new Map(sensorCards.map(card => [card.dataset.metric, card]));
   let latestReal = [];
+  let latestDummy = [];
+  let dummyPlotStatuses = new Map();
+  let realPlotStatuses = new Map();
+  let dummyColorMode = "demo_range";
+
+  function updateFloorPlanExplanation() {
+    const note = document.getElementById('floor-color-explanation');
+    if (note) note.textContent = '';
+  }
+
+  // Change only the displayed numbers. Never clear/rebuild the page on a timer.
+  function renderSensorCards(mode) {
+    const sourceReadings = mode === 'dummy' ? latestDummy : latestReal;
+    for (const card of sensorCards) {
+      const metricId = card.dataset.metric;
+      const readings = sourceReadings.filter(reading =>
+        reading.metric === metricId &&
+        reading.status === 'fresh' &&
+        reading.value !== null &&
+        reading.value !== undefined &&
+        Number.isFinite(Number(reading.value)) &&
+        (mode === 'dummy' || reading.quality === 'OK')
+      );
+      const valueEl = card.querySelector('.metric');
+      const sourceEl = card.querySelector('.sensor-source');
+
+      if (readings.length === 0) {
+        valueEl.textContent = '—';
+        const hasPrevious = sourceReadings.some(r => r.metric === metricId);
+        sourceEl.textContent = hasPrevious ? 'No fresh valid reading' : 'No reading yet';
+        continue;
+      }
+
+      // One latest reading per connected plot; never mix greenhouses.
+      const average = readings.reduce((sum, r) => sum + Number(r.value), 0) / readings.length;
+      const formatted = average.toLocaleString(undefined, { maximumFractionDigits: 2 });
+      valueEl.textContent = `${formatted}${readings[0].unit ? ' ' + readings[0].unit : ''}`;
+      const label = mode === 'dummy' ? 'SIMULATED' :
+        (readings.some(r => r.provenance === 'SIMULATED') ? 'SIMULATED' : 'REAL');
+      sourceEl.textContent = `${label} · Live · ${readings.length} plot(s)`;
+    }
+  }
+
+  // Update existing plot buttons without rebuilding the 24-position grid.
+  function renderPlotColors(mode) {
+    const states = mode === 'dummy' ? dummyPlotStatuses : realPlotStatuses;
+    const colors = { healthy: 'green', warning: 'yellow', critical: 'red', unknown: 'gray', unused: 'gray' };
+    for (const tile of zoneLayout.querySelectorAll('[data-zone-id][data-plot-id]')) {
+      const result = states.get(`${tile.dataset.zoneId}/${tile.dataset.plotId}`);
+      const state = result?.status || 'unknown';
+      for (const color of ['green', 'yellow', 'red', 'gray']) {
+        tile.classList.remove(`floor-${color}`);
+      }
+      tile.classList.add(`floor-${colors[state] || 'gray'}`);
+      tile.dataset.plotState = state;
+      tile.title = `${tile.dataset.plotName} — ${state}${result?.reason ? ' (' + result.reason + ')' : ''}`;
+    }
+  }
+
+  // This is data-only polling. It never calls location.reload(), clears cards,
+  // replaces navigation, or reconstructs the floor-plan HTML.
+  let updatingLiveData = false;
+  async function updateLiveNumbers() {
+    if (refreshing || updatingLiveData || document.hidden) return;
+    updatingLiveData = true;
+    const requestedMode = modeSelect.value;
+    try {
+      const path = requestedMode === 'dummy' ? 'gateway/latest' : 'telemetry/latest';
+      const live = await Agri.api(`/greenhouses/${id}/${path}`);
+      if (modeSelect.value !== requestedMode) return;
+
+      if (requestedMode === 'dummy') {
+        latestDummy = live.measurements || [];
+        dummyColorMode = live.color_mode || "configured_thresholds";
+        updateFloorPlanExplanation();
+        dummyPlotStatuses = new Map((live.plot_statuses || []).map(
+          plot => [`${plot.zone_id}/${plot.plot_id}`, plot]
+        ));
+      } else {
+        latestReal = live.measurements || [];
+        realPlotStatuses = new Map((live.plot_statuses || []).map(
+          plot => [`${plot.zone_id}/${plot.plot_id}`, plot]
+        ));
+      }
+      renderSensorCards(requestedMode);
+      renderPlotColors(requestedMode);
+    } catch (error) {
+      console.warn('Live readings could not be updated:', error);
+    } finally {
+      updatingLiveData = false;
+    }
+  }
+
+  function metricLabel(metricId) {
+    const names = {
+      air_temperature: 'Air temperature',
+      air_humidity: 'Air humidity',
+      soil_moisture: 'Soil moisture',
+      light_intensity: 'Light',
+      light_lux: 'Light',
+      soil_temperature: 'Soil temperature',
+      ph: 'pH',
+      ec: 'EC',
+      air_quality: 'Air quality'
+    };
+    return names[metricId] || metricId.replaceAll('_', ' ');
+  }
+
+  function metricAppearance(entry) {
+    if (entry.status !== 'fresh') {
+      return { status: entry.status, style: 'muted', reason: entry.reason || '' };
+    }
+    const status = entry.classification || 'unknown';
+    if (['healthy', 'warning', 'critical'].includes(status)) {
+      return { status, style: status, reason: entry.reason || '' };
+    }
+    return { status: 'Not configured', style: 'muted', reason: '' };
+  }
+
+  function buildMetricCard(entry) {
+    const appearance = metricAppearance(entry);
+    const card = document.createElement('div');
+    card.className = `analytics-metric metric-${appearance.style}`;
+
+    const label = document.createElement('small');
+    label.textContent = metricLabel(entry.metric);
+
+    const value = document.createElement('strong');
+    value.textContent = entry.value == null
+      ? '—'
+      : `${entry.value}${entry.unit ? ' ' + entry.unit : ''}`;
+
+    const meta = document.createElement('div');
+    meta.className = 'metric-meta';
+
+    const badge = document.createElement('span');
+    badge.className = `metric-badge metric-${appearance.style}`;
+    badge.textContent = appearance.status;
+
+    meta.append(badge);
+
+    card.append(label, value, meta);
+    if (appearance.reason && (appearance.style === 'warning' || appearance.style === 'critical')) {
+      const reason = document.createElement('p');
+      reason.className = 'metric-reason';
+      reason.textContent = appearance.reason;
+      card.append(reason);
+    }
+    return card;
+  }
+
+  // Each pair forms one row in the two-column popup.
+  const POPUP_METRIC_ORDER = [
+    'air_temperature', 'soil_temperature',
+    'air_humidity', 'ph',
+    'soil_moisture', 'ec',
+    'light_lux', 'air_quality'
+  ];
+
+  function orderedPlotReadings(readings) {
+    const position = metric => {
+      // Older payloads may call the light metric light_intensity.
+      const name = metric === 'light_intensity' ? 'light_lux' : metric;
+      const index = POPUP_METRIC_ORDER.indexOf(name);
+      return index === -1 ? POPUP_METRIC_ORDER.length : index;
+    };
+    return [...readings].sort((a, b) => position(a.metric) - position(b.metric));
+  }
 
   function openPlotAnalytics(zone, plot, number, state, mode) {
     const dialog = document.getElementById('plot-analytics');
@@ -20,48 +188,74 @@ Agri.ready.then(async user => {
     const info = document.getElementById('analytics-info');
     const readings = document.getElementById('analytics-readings');
     title.textContent = `${zone.name} · Plot ${number}`;
-    info.textContent = `${plot.name} · ${mode === 'dummy' ? 'Simulated readings' : 'Real device'} · ${state === 'unknown' ? 'Status not available' : state}`;
+    info.textContent = `${plot.name} · ${mode === 'dummy' ? 'Simulator readings' : 'Real device'} · ${state === 'unknown' ? 'Status not available' : state}`;
     readings.replaceChildren();
-    if (mode === 'dummy' && plot.metrics?.length) {
-      for (const metric of plot.metrics) {
-        const card = document.createElement('div'); card.className = 'analytics-metric';
-        const label = document.createElement('small'); label.textContent = metric.metric.replaceAll('_',' ');
-        const value = document.createElement('strong'); value.textContent = `${metric.value} ${metric.unit}`;
-        card.append(label,value); readings.append(card);
+    if (mode === 'dummy') {
+      const current = latestDummy.filter(r => r.zone_id === zone.id && r.plot_id === plot.id);
+      if (!current.length) {
+        const p = document.createElement('p');
+        p.textContent = 'No gateway simulator readings for this plot yet. Enable the simulator and generate a sample.';
+        readings.append(p);
+      }
+      for (const metric of orderedPlotReadings(current)) {
+        readings.append(buildMetricCard(metric));
       }
     } else {
       const found = latestReal.filter(r => r.zone_id === zone.id && r.plot_id === plot.id);
-      if (!found.length) { const p=document.createElement('p');p.textContent='No measurements received for this plot.';readings.append(p); }
-      for (const r of found) {
-        const item=document.createElement('div');item.className='analytics-metric';
-        const name=document.createElement('small');name.textContent=r.metric.replaceAll('_',' ');
-        const value=document.createElement('strong');value.textContent=`${r.value} ${r.unit} · ${r.provenance} · ${r.status.toUpperCase()} · ${r.timestamp}`;
-        item.append(name,value);readings.append(item);
+      if (!found.length) {
+        const p = document.createElement('p');
+        p.textContent = 'No measurements received for this plot.';
+        readings.append(p);
+      }
+      for (const reading of orderedPlotReadings(found)) {
+        readings.append(buildMetricCard(reading));
       }
     }
     if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', '');
   }
 
+  // A native dialog covers the page with a dark backdrop. Click outside its
+  // visible rectangle to close it; clicking cards or scrolling inside does not.
+  const plotDialog = document.getElementById('plot-analytics');
+  plotDialog.addEventListener('click', event => {
+    if (event.target !== plotDialog) return;
+    const bounds = plotDialog.getBoundingClientRect();
+    const outside = event.clientX < bounds.left || event.clientX > bounds.right ||
+      event.clientY < bounds.top || event.clientY > bounds.bottom;
+    if (outside) plotDialog.close();
+  });
+
+  let refreshing = false;
+
   async function refresh() {
+    // Avoid two requests replacing each other's results.
+    if (refreshing) return;
+    refreshing = true;
+
     const mode = modeSelect.value;
+    updateFloorPlanExplanation();
     sessionStorage.setItem(key, mode);
     document.getElementById('mode-badge').textContent = mode === 'dummy' ? 'DEMO DATA' : 'REAL DEVICE DATA';
     document.getElementById('mode-description').textContent = mode === 'dummy'
-      ? 'Simulated values only. These do not come from real devices.'
-      : 'Only authenticated device declarations and readings are displayed.';
+      ? 'Virtual sensor data'
+      : 'Live device data';
     document.getElementById('generate-dummy').hidden = mode !== 'dummy';
     document.getElementById('create-pairing').hidden = mode !== 'real';
     sensorCards.forEach(card => { card.querySelector('.metric').textContent='—'; card.querySelector('.sensor-source').textContent='No data available'; });
-    latestReal=[];
+    latestReal=[];realPlotStatuses.clear();latestDummy=[];dummyPlotStatuses.clear();
     zoneLayout.textContent = 'Loading zones…';
     try {
       const data = await Agri.api(`/greenhouses/${id}/layout?mode=${mode}`);
       document.getElementById('device-status').textContent = mode === 'real'
         ? (data.devices.length ? `Paired devices: ${data.devices.map(d => d.hardware_id).join(', ')}` : 'No devices paired yet')
-        : 'Demo preview — no IoT hardware required';
+        : 'Simulator greenhouse';
+      if (mode === 'dummy') {
+        const live=await Agri.api(`/greenhouses/${id}/gateway/latest`);
+        latestDummy=live.measurements;dummyColorMode=live.color_mode || "configured_thresholds";updateFloorPlanExplanation();dummyPlotStatuses=new Map((live.plot_statuses||[]).map(p=>[`${p.zone_id}/${p.plot_id}`,p]));
+      }
       if (mode === 'real') {
         const live = await Agri.api(`/greenhouses/${id}/telemetry/latest`);
-        latestReal=live.measurements;
+        latestReal=live.measurements;realPlotStatuses=new Map((live.plot_statuses||[]).map(p=>[`${p.zone_id}/${p.plot_id}`,p]));
         document.getElementById('device-status').textContent=live.devices.length
           ? live.devices.map(d=>`${d.hardware_id}: ${d.status.toUpperCase()}${d.last_seen_at ? ' (last seen '+d.last_seen_at+')' : ''}`).join(' · ')
           : 'No devices paired yet';
@@ -90,16 +284,21 @@ Agri.ready.then(async user => {
         const slots = Math.max(24, zone.plots.length);
         for (let i = 0; i < slots; i++) {
           const plot = zone.plots[i];
-          const state = !plot ? 'unused' : mode === 'dummy' ? demoStatuses[(i + zoneNumber - 1) % demoStatuses.length] : 'unknown';
+          const state = !plot ? 'unused' : mode === 'dummy' ? (dummyPlotStatuses.get(`${zone.id}/${plot.id}`)?.status||'unknown') : (realPlotStatuses.get(`${zone.id}/${plot.id}`)?.status||'unknown');
           const tile = document.createElement(plot ? 'button' : 'div');
           tile.className = `floor-plot floor-${statusColor[state]}`;
           const num = String(i + 1).padStart(2, '0');
           tile.textContent = plot ? num : '—';
           tile.setAttribute('aria-label', plot ? `${zone.name}, plot ${num}, ${plot.name}, ${state}` : `${zone.name}, position ${num}, unused`);
-          tile.title = plot ? `${plot.name} — ${state === 'unknown' ? 'status unavailable' : state}` : `Position ${num} — unused`;
+          const result = plot ? (mode === 'dummy' ? dummyPlotStatuses : realPlotStatuses).get(`${zone.id}/${plot.id}`) : null;
+          tile.title = plot ? `${plot.name} — ${state === 'unknown' ? 'status unavailable' : state}${result?.reason ? ' (' + result.reason + ')' : ''}` : `Position ${num} — unused`;
           if (plot) {
+            tile.dataset.zoneId = zone.id;
+            tile.dataset.plotId = plot.id;
+            tile.dataset.plotName = plot.name;
+            tile.dataset.plotState = state;
             tile.type = 'button';
-            tile.addEventListener('click', () => openPlotAnalytics(zone, plot, num, state, mode));
+            tile.addEventListener('click', () => openPlotAnalytics(zone, plot, num, tile.dataset.plotState, modeSelect.value));
             if (mode === 'dummy' && plot.metrics) for (const reading of plot.metrics) {
               const value = Number(reading.value);
               if (!Number.isFinite(value)) continue;
@@ -111,33 +310,12 @@ Agri.ready.then(async user => {
         }
         section.append(grid); zoneLayout.append(section);
       }
-      // Use exactly the same owner-scoped 30-day API as Plant Health and Sensor Analytics.
-      // Never mix fallback HTML values with API data or pretend unavailable sensors have data.
-      const history = mode === 'dummy' ? await Agri.api(`/greenhouses/${id}/analytics/history?mode=dummy&scope=greenhouse&days=30`) : null;
-      for (const card of sensorCards) {
-        const reading = history?.current?.[card.dataset.metric];
-        const valueEl = card.querySelector('.metric');
-        const sourceEl = card.querySelector('.sensor-source');
-        if (mode === 'real') {
-          const fresh=latestReal.filter(r=>r.metric===card.dataset.metric && r.status==='fresh' && r.quality==='OK');
-          if (fresh.length) {
-            const value=fresh.reduce((sum,r)=>sum+r.value,0)/fresh.length;
-            valueEl.textContent=`${value.toLocaleString(undefined,{maximumFractionDigits:2})} ${fresh[0].unit}`;
-            sourceEl.textContent=`${fresh.some(r=>r.provenance==='SIMULATED')?'SIMULATED':'REAL'} · Fresh · ${fresh.length} plot(s)`;
-          } else { valueEl.textContent='—'; sourceEl.textContent=latestReal.some(r=>r.metric===card.dataset.metric)?'STALE / no fresh valid reading':'No valid reading'; }
-          continue;
-        }
-        if (reading && reading.value !== null && reading.value !== undefined && Number.isFinite(Number(reading.value))) {
-          const displayed = Number(reading.value).toLocaleString(undefined, {maximumFractionDigits:2});
-          valueEl.textContent = `${displayed}${reading.unit ? ' ' + reading.unit : ''}`;
-          sourceEl.textContent = `${mode === 'dummy' ? 'Simulated' : 'Measured'} · ${reading.recorded_day || 'Latest available day'} · ${history.plot_count} plot(s)`;
-        } else {
-          valueEl.textContent = '—';
-          sourceEl.textContent = 'No measurements available';
-        }
-      }
+      // Overview displays LIVE readings. The Analytics chart separately
+      // displays the 30-day DAILY averages from /analytics/history.
+      renderSensorCards(mode);
 
     } catch (error) { zoneLayout.textContent = error.message; }
+    finally { refreshing = false; }
   }
 
   try {
@@ -146,7 +324,7 @@ Agri.ready.then(async user => {
     document.getElementById('greenhouse-meta').textContent = (result.greenhouse.location || 'No location') + ' · ' + (result.greenhouse.crop || 'No crop selected');
   } catch (error) { document.getElementById('greenhouse-meta').textContent = error.message; }
 
-  modeSelect.addEventListener('change', () => { status.textContent = ''; refresh(); });
+  // No source selector: each greenhouse has a permanent monitoring source.
   document.getElementById('generate-dummy').addEventListener('click', async () => {
     if (modeSelect.value !== 'dummy') return;
     status.textContent = 'Generating…';
@@ -161,8 +339,13 @@ Agri.ready.then(async user => {
       el.textContent = `One-time code (expires in 10 minutes): ${data.pairing_code} — Keep it private.`;
     } catch (error) { el.textContent = error.message; }
   });
+  window.addEventListener('agri-gateway-updated', updateLiveNumbers);
   await refresh();
+
+  // Check for data every 2 seconds, without refreshing the page.
+  // The backend worker generates new values according to Send interval.
+  const DATA_CHECK_INTERVAL_MS = 2000;
+  const poll = window.setInterval(updateLiveNumbers, DATA_CHECK_INTERVAL_MS);
+  window.addEventListener('pagehide', () => window.clearInterval(poll), { once: true });
 });
 
-// v0.8.0 supplemental pages linked without modifying floor-plan rendering.
-Agri.ready.then(user=>{if(!user)return;const id=location.pathname.split('/')[2],nav=document.getElementById('greenhouse-analytics-nav');if(!nav)return;[['Growth simulation','growth-simulation'],['AI assistant','ai-assistant'],['Device control','device-control'],['Settings','settings']].forEach(([label,path])=>{const a=document.createElement('a');a.href=`/greenhouses/${id}/${path}`;a.textContent=label;nav.append(a);});});

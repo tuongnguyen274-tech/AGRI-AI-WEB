@@ -1,3 +1,11 @@
+# AGRI-AI Web
+
+**Start here:** `README_SIMPLE.md` explains the simplified five-section website, which files to edit, and the daily startup command. For v0.11.2 installation, see `UPDATE_v0.11.2.md`.
+
+---
+
+> **v0.11.0 startup:** See [`README_START_v0.11.0.md`](README_START_v0.11.0.md) for daily Docker startup, MQTT debug/virtual hardware, command worker and PowerShell instructions. See [`UPDATE_v0.11.0.md`](UPDATE_v0.11.0.md) before applying migration 006. Do not overwrite `.env`, device keys, or PostgreSQL data.
+
 # AGRI-AI — cloud-ready starter
 
 Responsive homepage based on the supplied AGRI-AI mockup. Includes sign up, login, logout, current user name/avatar, protected multi-greenhouse selection, create/delete greenhouse, account view, help page, and overview placeholders. No fabricated sensor measurements.

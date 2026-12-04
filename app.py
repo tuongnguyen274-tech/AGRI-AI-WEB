@@ -1,17 +1,26 @@
 import os, hashlib, hmac, secrets, time
-from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, HTTPException, Request, Response, Depends
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
-from database import User, Greenhouse, IoTDevice, DevicePairing, Zone, Plot, PlotMeasurement, db_session, init_db
+from database import User, Greenhouse, IoTDevice, DevicePairing, Zone, Plot, PlotMeasurement, SensorQualityEvent, db_session, init_db
 from telemetry import Telemetry, save_telemetry
 from dummy_database import DummyReading, DummyLayout, create_demo_reading, build_dummy_zones
 from sensor_database import SensorReading
+from gateway import GatewayReading, GatewayConfig, MonitoringProfile, DailyAverage
+from gateway_api import make_gateway_router
+from default_thresholds import add_missing_default_profiles
+from growth_tracker import PlantingBatch, GrowthCheckin, GrowthNote
+from growth_api import make_growth_router
+# Import operational models BEFORE init_db so fresh installations create the tables.
+from operations import Actuator, DeviceCommand, AutomationRule, Alert, MqttEvent, MqttSimulatorConfig
+from operations_api import make_operations_router, Feedback, StateReport, AdapterEvent
+from health_api import make_health_router
+from operations_service import apply_feedback
+from virtual_devices import VirtualActuator, VirtualAction, make_virtual_router
 
 SECRET_KEY = os.getenv('SECRET_KEY', '')
 if os.getenv('ENVIRONMENT') == 'production' and len(SECRET_KEY) < 32:
@@ -59,27 +68,53 @@ def cookie(response, user_id):
     response.set_cookie('agri_session', signer.dumps(str(user_id)), httponly=True, secure=secure_cookie, samesite='lax', max_age=604800, path='/')
 
 def user_json(u): return {'id':u.id,'name':u.name,'email':u.email}
-def greenhouse_json(g): return {'id':g.id,'name':g.name,'location':g.location,'crop':g.crop}
+def greenhouse_json(g):
+    return {'id':g.id, 'name':g.name, 'location':g.location,
+            'crop':g.crop, 'is_simulator':bool(g.is_simulator),
+            'source':'dummy' if g.is_simulator else 'real',
+            'can_delete':not g.is_simulator}
+
+
+def ensure_simulator_greenhouse(db, user_id):
+    # An owner gets exactly one permanent simulator greenhouse. The migration
+    # adds a database-level unique partial index to prevent concurrent duplicates.
+    # Serialize first-time provisioning for concurrent logins (PostgreSQL).
+    db.scalar(select(User).where(User.id == user_id).with_for_update())
+    greenhouse = db.scalar(select(Greenhouse).where(
+        Greenhouse.owner_id == user_id, Greenhouse.is_simulator.is_(True)))
+    if greenhouse is None:
+        greenhouse = Greenhouse(owner_id=user_id, name='IoT Gateway Simulator',
+                                location='Virtual', crop='Demo', is_simulator=True)
+        db.add(greenhouse)
+        db.flush()
+    fixture = db.scalar(select(DummyLayout).where(DummyLayout.greenhouse_id == greenhouse.id))
+    if fixture is None:
+        db.add(DummyLayout(greenhouse_id=greenhouse.id, zones=build_dummy_zones()))
+    add_missing_default_profiles(db, greenhouse.id, 'dummy')
+    db.commit()
+    return greenhouse
+
+
+def check_greenhouse_mode(g, mode=None):
+    expected = 'dummy' if g.is_simulator else 'real'
+    if mode is not None and mode != expected:
+        raise HTTPException(403, 'The data source is fixed for this greenhouse')
+    return expected
+
 
 @app.middleware('http')
 async def security_headers(request:Request, call_next):
     if request.url.path.startswith('/api/') and request.method in ('POST','PUT','PATCH','DELETE'):
         # Custom header + same-origin policy prevents cross-site HTML-form CSRF.
-        if not (request.url.path in ('/api/device/ingest', '/api/device/telemetry') and request.headers.get('x-device-key')) and request.headers.get('x-agri-client') != 'web':
+        if not (request.url.path in ('/api/device/ingest', '/api/device/telemetry', '/api/device/command-feedback', '/api/device/state-report', '/api/device/adapter-event') and request.headers.get('x-device-key')) and request.headers.get('x-agri-client') != 'web':
             return Response('Missing request header',status_code=403)
 
-            origin = request.headers.get('origin')
-
-            allowed_origins = {
-                f'{request.url.scheme}://{request.headers.get("host")}',
-                'https://method-merry-picked-months.trycloudflare.com',
-            }
-
-            if (
-                request.url.path != '/api/device/ingest'
-                and origin
-                and origin not in allowed_origins
-            ):
+        origin = request.headers.get('origin')
+        if origin and request.headers.get('x-agri-client') == 'web':
+            from urllib.parse import urlparse
+            parsed = urlparse(origin)
+            host = request.headers.get('host','')
+            if parsed.scheme not in ('http','https') or parsed.netloc != host:
                 return Response('Invalid origin', status_code=403)
 
     response=await call_next(request)
@@ -96,12 +131,13 @@ def register(body:RegisterInput,response:Response,db:Session=Depends(db_session)
     if '@' not in email or '.' not in email.split('@')[-1]: raise HTTPException(422,'Invalid email address')
     if db.scalar(select(User).where(User.email==email)): raise HTTPException(409,'Email is already registered')
     user=User(name=body.name.strip(),email=email,password_hash=password_hash(body.password))
-    db.add(user);db.commit();db.refresh(user);cookie(response,user.id)
+    db.add(user);db.commit();db.refresh(user);ensure_simulator_greenhouse(db,user.id);cookie(response,user.id)
     return {'user':user_json(user)}
 @app.post('/api/auth/login')
 def login(body:AuthInput,response:Response,db:Session=Depends(db_session)):
     user=db.scalar(select(User).where(User.email==body.email.strip().lower()))
     if not user or not verify(body.password,user.password_hash): raise HTTPException(401,'Invalid email or password')
+    ensure_simulator_greenhouse(db,user.id)
     cookie(response,user.id)
     return {'user':user_json(user)}
 @app.post('/api/auth/logout')
@@ -111,11 +147,17 @@ def logout(response:Response):
 def me(user:User=Depends(current_user)): return {'user':user_json(user)}
 @app.get('/api/greenhouses')
 def list_greenhouses(user:User=Depends(current_user),db:Session=Depends(db_session)):
-    return {'greenhouses':[greenhouse_json(g) for g in db.scalars(select(Greenhouse).where(Greenhouse.owner_id==user.id).order_by(Greenhouse.id.desc())).all()]}
+    ensure_simulator_greenhouse(db,user.id)
+    return {'greenhouses':[greenhouse_json(g) for g in db.scalars(select(Greenhouse).where(Greenhouse.owner_id==user.id).order_by(Greenhouse.is_simulator.desc(),Greenhouse.id.desc())).all()]}
 @app.post('/api/greenhouses',status_code=201)
 def add_greenhouse(body:GreenhouseInput,user:User=Depends(current_user),db:Session=Depends(db_session)):
     g=Greenhouse(owner_id=user.id,name=body.name.strip(),location=body.location.strip(),crop=body.crop.strip())
-    db.add(g);db.commit();db.refresh(g);return {'greenhouse':greenhouse_json(g)}
+    db.add(g)
+    db.flush()
+    add_missing_default_profiles(db, g.id, 'real')
+    db.commit()
+    db.refresh(g)
+    return {'greenhouse':greenhouse_json(g)}
 @app.get('/api/greenhouses/{greenhouse_id}')
 def greenhouse_detail(greenhouse_id:int,user:User=Depends(current_user),db:Session=Depends(db_session)):
     g=db.scalar(select(Greenhouse).where(Greenhouse.id==greenhouse_id,Greenhouse.owner_id==user.id))
@@ -125,6 +167,7 @@ def greenhouse_detail(greenhouse_id:int,user:User=Depends(current_user),db:Sessi
 def remove_greenhouse(greenhouse_id:int,user:User=Depends(current_user),db:Session=Depends(db_session)):
     g=db.scalar(select(Greenhouse).where(Greenhouse.id==greenhouse_id,Greenhouse.owner_id==user.id))
     if not g: raise HTTPException(404,'Greenhouse not found')
+    if g.is_simulator: raise HTTPException(403,'The default simulator greenhouse cannot be deleted')
     db.delete(g);db.commit();return {'ok':True}
 
 def reading_json(r):
@@ -150,7 +193,8 @@ def owned_greenhouse(greenhouse_id: int, user: User, db: Session) -> Greenhouse:
 @app.post('/api/greenhouses/{greenhouse_id}/dummy/generate')
 def generate_dummy_greenhouse(greenhouse_id: int, user: User = Depends(current_user), db: Session = Depends(db_session)):
     # Idempotent fixture: never inserts real hardware data.
-    owned_greenhouse(greenhouse_id, user, db)
+    g=owned_greenhouse(greenhouse_id, user, db)
+    check_greenhouse_mode(g,'dummy')
     fixture = db.scalar(select(DummyLayout).where(DummyLayout.greenhouse_id == greenhouse_id))
     if fixture is None:
         fixture = DummyLayout(greenhouse_id=greenhouse_id, zones=build_dummy_zones())
@@ -167,7 +211,7 @@ def greenhouse_readings(greenhouse_id:int, limit:int=50, mode:str | None=None, u
     greenhouse = db.scalar(select(Greenhouse).where(Greenhouse.id==greenhouse_id, Greenhouse.owner_id==user.id))
     if not greenhouse: raise HTTPException(404, 'Greenhouse not found')
     if not 1 <= limit <= 500: raise HTTPException(422, 'limit must be 1..500')
-    source = normalize_sensor_mode(mode)
+    source = check_greenhouse_mode(greenhouse,mode)
     model = DummyReading if source == 'dummy' else SensorReading
     records = db.scalars(select(model).where(model.greenhouse_id==greenhouse_id)
                          .order_by(model.recorded_at.desc(), model.id.desc()).limit(limit)).all()
@@ -177,6 +221,7 @@ def greenhouse_readings(greenhouse_id:int, limit:int=50, mode:str | None=None, u
 def seed_demo_reading(greenhouse_id:int, user:User=Depends(current_user), db:Session=Depends(db_session)):
     greenhouse = db.scalar(select(Greenhouse).where(Greenhouse.id==greenhouse_id, Greenhouse.owner_id==user.id))
     if not greenhouse: raise HTTPException(404, 'Greenhouse not found')
+    check_greenhouse_mode(greenhouse,'dummy')
     reading = create_demo_reading(greenhouse_id)
     db.add(reading); db.commit(); db.refresh(reading)
     return {'source':'dummy', 'is_demo':True, 'reading':reading_json(reading)}
@@ -207,6 +252,7 @@ def token_digest(value: str) -> str:
 def generate_pairing_code(greenhouse_id:int,user:User=Depends(current_user),db:Session=Depends(db_session)):
     g=db.scalar(select(Greenhouse).where(Greenhouse.id==greenhouse_id,Greenhouse.owner_id==user.id))
     if not g: raise HTTPException(404,'Greenhouse not found')
+    check_greenhouse_mode(g,'real')
     code=secrets.token_urlsafe(24)
     db.add(DevicePairing(greenhouse_id=g.id,code_hash=token_digest(code),expires_at=datetime.now(timezone.utc)+timedelta(minutes=10)))
     db.commit()
@@ -219,6 +265,14 @@ def pair_device(body:PairInput,db:Session=Depends(db_session)):
         raise HTTPException(401,'Invalid or expired pairing code')
     if db.scalar(select(IoTDevice).where(IoTDevice.hardware_id==body.hardware_id)):
         raise HTTPException(409,'Device is already paired; revoke it before re-pairing')
+    if db.get(Greenhouse,p.greenhouse_id).is_simulator:
+        raise HTTPException(403,'Cannot pair MQTT devices with the database-only simulator greenhouse')
+    # A real greenhouse used for MQTT hardware simulation must not contain
+    # actual physical hardware devices. Use a separate demo greenhouse.
+    existing_ids=db.scalars(select(IoTDevice.hardware_id).where(IoTDevice.greenhouse_id==p.greenhouse_id)).all()
+    incoming_sim=body.hardware_id.startswith('ESP32-SIM-')
+    if any(h.startswith('ESP32-SIM-') != incoming_sim for h in existing_ids):
+        raise HTTPException(409,'Use a separate greenhouse for virtual MQTT hardware and real devices')
     token=secrets.token_urlsafe(32)
     device=IoTDevice(greenhouse_id=p.greenhouse_id,hardware_id=body.hardware_id,token_hash=token_digest(token))
     db.add(device);db.delete(p);db.commit()
@@ -228,7 +282,7 @@ def pair_device(body:PairInput,db:Session=Depends(db_session)):
 def greenhouse_layout(greenhouse_id:int,mode:str | None=None,user:User=Depends(current_user),db:Session=Depends(db_session)):
     g=db.scalar(select(Greenhouse).where(Greenhouse.id==greenhouse_id,Greenhouse.owner_id==user.id))
     if not g: raise HTTPException(404,'Greenhouse not found')
-    source = normalize_sensor_mode(mode)
+    source = check_greenhouse_mode(g,mode)
     if source == 'dummy':
         fixture = db.scalar(select(DummyLayout).where(DummyLayout.greenhouse_id == g.id))
         return {'greenhouse_id': g.id, 'source': 'dummy', 'is_demo': True,
@@ -247,7 +301,9 @@ def device_ingest(body:IngestInput,request:Request,db:Session=Depends(db_session
     if len(key)<32: raise HTTPException(401,'Missing device key')
     device=db.scalar(select(IoTDevice).where(IoTDevice.token_hash==token_digest(key)))
     if not device: raise HTTPException(401,'Unknown device key')
-    if not db.get(Greenhouse, device.greenhouse_id): raise HTTPException(403,'Device greenhouse does not exist')
+    device_gh=db.get(Greenhouse,device.greenhouse_id)
+    if not device_gh: raise HTTPException(403,'Device greenhouse does not exist')
+    check_greenhouse_mode(device_gh,'real')
     if len({z.id for z in body.zones})!=len(body.zones): raise HTTPException(422,'Duplicate zone IDs')
     count=0
     for zi, incoming_zone in enumerate(body.zones):
@@ -276,93 +332,160 @@ def device_telemetry(body:Telemetry, request:Request, db:Session=Depends(db_sess
     if len(key)<32: raise HTTPException(401,'Missing device key')
     device=db.scalar(select(IoTDevice).where(IoTDevice.token_hash==token_digest(key)))
     if device is None: raise HTTPException(401,'Unknown device key')
+    check_greenhouse_mode(db.get(Greenhouse,device.greenhouse_id),'real')
     return save_telemetry(db,device,body)
 
 @app.get('/api/greenhouses/{greenhouse_id}/telemetry/latest')
 def latest_telemetry(greenhouse_id:int, user:User=Depends(current_user), db:Session=Depends(db_session)):
-    owned_greenhouse(greenhouse_id,user,db)
+    """Newest measurement EVENT wins, including quality failures; never mix greenhouses."""
+    from gateway import profile_for, evaluate, describe_threshold, plot_health_status
+    check_greenhouse_mode(owned_greenhouse(greenhouse_id,user,db),'real')
     devices=db.scalars(select(IoTDevice).where(IoTDevice.greenhouse_id==greenhouse_id)).all()
+    now=datetime.now(timezone.utc)
+    def aware(ts):return ts.replace(tzinfo=timezone.utc) if ts and ts.tzinfo is None else ts
     result={}
     for dev in devices:
-        seen=dev.last_seen_at
-        if seen and seen.tzinfo is None: seen=seen.replace(tzinfo=timezone.utc)
-        age=(datetime.now(timezone.utc)-seen).total_seconds() if seen else None
+        seen=aware(dev.last_seen_at)
+        age=(now-seen).total_seconds() if seen else None
         result[dev.id]={'hardware_id':dev.hardware_id,'last_seen_at':seen.isoformat() if seen else None,
-                        'status':'never_seen' if age is None else ('online' if age<=45 else 'stale')}
-    device_ids=list(result)
-    measurements=[]
+                        'status':'never_seen' if age is None else ('online' if age<=45 else 'disconnected' if age>180 else 'stale')}
+    device_ids=set(result)
+    found={}
     if device_ids:
-        rows=db.scalars(select(PlotMeasurement).where(PlotMeasurement.device_id.in_(device_ids))
-                         .order_by(PlotMeasurement.recorded_at.desc(),PlotMeasurement.id.desc()).limit(5000)).all()
-        found=set()
-        for r in rows:
+        events=db.scalars(select(SensorQualityEvent).where(SensorQualityEvent.device_id.in_(device_ids))
+             .order_by(SensorQualityEvent.recorded_at.desc(),SensorQualityEvent.id.desc()).limit(10000)).all()
+        for e in events:
+            plot=db.get(Plot,e.plot_id)
+            zone=db.get(Zone,plot.zone_id) if plot else None
+            if not zone or zone.greenhouse_id!=greenhouse_id:continue
+            k=(e.device_id,zone.external_id,plot.external_id,e.metric)
+            if k not in found:found[k]=e
+        # Backward compatibility with historic valid readings predating quality-event persistence.
+        old=db.scalars(select(PlotMeasurement).where(PlotMeasurement.device_id.in_(device_ids))
+            .order_by(PlotMeasurement.recorded_at.desc(),PlotMeasurement.id.desc()).limit(10000)).all()
+        for r in old:
             plot=db.get(Plot,r.plot_id)
             zone=db.get(Zone,plot.zone_id) if plot else None
-            if not zone or zone.greenhouse_id!=greenhouse_id: continue
-            identity=(zone.external_id,plot.external_id,r.metric)
-            if identity in found: continue
-            found.add(identity)
-            ts=r.recorded_at.replace(tzinfo=timezone.utc) if r.recorded_at.tzinfo is None else r.recorded_at
-            age=(datetime.now(timezone.utc)-ts).total_seconds()
-            measurements.append({'zone_id':zone.external_id,'plot_id':plot.external_id,'metric':r.metric,
-                'value':r.value,'unit':r.unit,'quality':r.quality,'provenance':r.provenance,
-                'timestamp':ts.isoformat(),'status':'fresh' if -300<=age<=45 else 'stale'})
-    return {'source':'real','devices':list(result.values()),'measurements':measurements,'freshness_seconds':45}
+            if not zone or zone.greenhouse_id!=greenhouse_id:continue
+            k=(r.device_id,zone.external_id,plot.external_id,r.metric)
+            if k not in found or aware(r.recorded_at)>aware(found[k].recorded_at):found[k]=r
+    profiles=profile_for(db,greenhouse_id,'real')
+    measurements=[];plots={}
+    for (device_id,zone_id,plot_id,metric),reading in found.items():
+        ts=aware(reading.recorded_at);age=(now-ts).total_seconds()
+        device_state=result[device_id]['status']
+        quality=reading.quality
+        if quality=='INVALID':status='invalid'
+        elif quality=='MISSING':status='missing'
+        elif device_state=='disconnected':status='disconnected'
+        elif not -300<=age<=45:status='stale'
+        else:status='fresh'
+        valid=status=='fresh' and quality=='OK'
+        value=reading.value if valid else None
+        classification=evaluate(value,profiles.get(metric)) if valid else 'unknown'
+        reason=({'invalid':'Invalid sensor event','missing':'Missing sensor event',
+                 'stale':'Stale reading','disconnected':'Device disconnected'}
+                .get(status,describe_threshold(value,profiles.get(metric),classification,reading.unit)))
+        measurements.append({'zone_id':zone_id,'plot_id':plot_id,'metric':metric,'value':value,
+            'unit':reading.unit,'quality':quality,'provenance':reading.provenance,'timestamp':ts.isoformat(),
+            'status':status,'classification':classification,'reason':reason,'device_id':result[device_id]['hardware_id']})
+        identity=(zone_id,plot_id)
+        plots.setdefault(identity,[]).append((status,classification,reason))
+    plot_statuses=[]
+    for (zone_id,plot_id),states in plots.items():
+        overall=plot_health_status([(status,health) for status,health,_ in states])
+        plot_statuses.append({'zone_id':zone_id,'plot_id':plot_id,'status':overall,
+                              'reason':next((reason for status,st,reason in states if status!='fresh'),'Unconfigured / unavailable sensor')})
+    return {'source':'real','devices':list(result.values()),'measurements':measurements,
+            'plot_statuses':plot_statuses,'freshness_seconds':45}
 
 from analytics_api import make_router
 app.include_router(make_router(current_user))
+app.include_router(make_gateway_router(current_user))
+app.include_router(make_growth_router(current_user))
+app.include_router(make_operations_router(current_user))
+app.include_router(make_health_router(current_user))
+app.include_router(make_virtual_router(current_user))
+
+@app.post('/api/device/command-feedback')
+def command_feedback(body:Feedback, request:Request, db:Session=Depends(db_session)):
+    if body.schema_version != 1 or body.status not in ('acknowledged','applied','failed') or body.timestamp.tzinfo is None:
+        raise HTTPException(422,'Invalid feedback schema/status/timestamp')
+    from datetime import timedelta
+    if abs((datetime.now(timezone.utc)-body.timestamp).total_seconds()) > 300:
+        raise HTTPException(422,'Feedback timestamp outside accepted window')
+    key=request.headers.get('x-device-key','')
+    if len(key)<32:raise HTTPException(401,'Missing device key')
+    device=db.scalar(select(IoTDevice).where(IoTDevice.token_hash==token_digest(key)))
+    if not device or device.hardware_id!=body.device_id:raise HTTPException(403,'Device authentication failed')
+    result=apply_feedback(db,device,body)
+    db.add(MqttEvent(greenhouse_id=device.greenhouse_id,device_id=device.id,
+       direction='RX',topic=f'agri/v1/devices/{device.hardware_id}/ack',
+       event_type='command_ack',qos=1,message_id=body.command_id,
+       processing_status=result['status'],source='SIMULATED' if device.hardware_id.startswith('ESP32-SIM-') else 'REAL',
+       payload={'actuator_key':body.actuator_key,'status':body.status,'reported_state':body.reported_state}))
+    db.commit()
+    return result
+
+@app.post('/api/device/adapter-event')
+def report_adapter_event(body:AdapterEvent,request:Request,db:Session=Depends(db_session)):
+    # Store a sanitized adapter validation rejection, never the raw payload.
+    if body.event_type not in ('sensor_telemetry','command_ack','reported_actuator_state'):
+        raise HTTPException(422,'Invalid event type')
+    if body.status not in ('rejected','validation_error'):
+        raise HTTPException(422,'Invalid processing status')
+    key=request.headers.get('x-device-key','')
+    if len(key)<32:raise HTTPException(401,'Missing device key')
+    dev=db.scalar(select(IoTDevice).where(IoTDevice.token_hash==token_digest(key)))
+    if dev is None or dev.hardware_id!=body.device_id:
+        raise HTTPException(403,'Device identity mismatch')
+    if body.topic not in [f'agri/v1/devices/{dev.hardware_id}/{t}' for t in ('telemetry','ack','state')]:
+        raise HTTPException(422,'Topic not owned by device')
+    db.add(MqttEvent(greenhouse_id=dev.greenhouse_id,device_id=dev.id,direction='RX',
+        topic=body.topic,event_type=body.event_type,processing_status=body.status,
+        error=body.error,source='SIMULATED' if dev.hardware_id.startswith('ESP32-SIM-') else 'REAL'))
+    db.commit()
+    return {'ok':True}
+
+@app.post('/api/device/state-report')
+def device_state_report(body:StateReport,request:Request,db:Session=Depends(db_session)):
+    from operations_service import ACTIONS
+    if body.schema_version != 1 or body.timestamp.tzinfo is None:
+        raise HTTPException(422,'Invalid device state schema')
+    if abs((datetime.now(timezone.utc)-body.timestamp).total_seconds())>300:
+        raise HTTPException(422,'Device state timestamp outside window')
+    key=request.headers.get('x-device-key','')
+    if len(key)<32:raise HTTPException(401,'Missing device key')
+    device=db.scalar(select(IoTDevice).where(IoTDevice.token_hash==token_digest(key)))
+    if not device or body.device_id!=device.hardware_id:raise HTTPException(403,'Device identity mismatch')
+    actuator=db.scalar(select(Actuator).where(Actuator.device_id==device.id,
+                         Actuator.actuator_key==body.actuator_key))
+    if not actuator or body.reported_state not in ACTIONS[actuator.kind]:
+        raise HTTPException(422,'Unregistered actuator or invalid state')
+    incoming=body.timestamp.astimezone(timezone.utc)
+    old=actuator.reported_at
+    if old and old.tzinfo is None:old=old.replace(tzinfo=timezone.utc)
+    if old and incoming<old:return {'status':'out_of_order','updated':False}
+    actuator.reported_state=body.reported_state
+    actuator.reported_at=incoming
+    device.last_seen_at=datetime.now(timezone.utc)
+    db.add(MqttEvent(greenhouse_id=device.greenhouse_id,device_id=device.id,direction='RX',
+        topic=f'agri/v1/devices/{device.hardware_id}/state',event_type='reported_actuator_state',qos=1,
+        message_id=body.last_command_id,source='SIMULATED' if device.hardware_id.startswith('ESP32-SIM-') else 'REAL',
+        processing_status='accepted',payload={'actuator_key':body.actuator_key,
+        'reported_state':body.reported_state,'reason':body.reason}))
+    db.commit()
+    return {'status':'accepted','updated':True}
+
+@app.get('/api/notifications/summary')
+def notifications_summary(user:User=Depends(current_user),db:Session=Depends(db_session)):
+    from sqlalchemy import func
+    count=db.scalar(select(func.count(Alert.id)).join(Greenhouse,Greenhouse.id==Alert.greenhouse_id)
+        .where(Greenhouse.owner_id==user.id,Alert.read_at.is_(None),Alert.lifecycle!='resolved'))
+    return {'unread':count or 0}
 
 @app.get('/api/health')
 def health():return {'status':'ok'}
-# Serve individual editable HTML pages. API endpoints remain unchanged.
-PAGES = Path(__file__).parent / 'static'
-@app.get('/')
-def index(): return FileResponse(PAGES / 'index.html')
-
-@app.get('/login')
-def login_page(): return FileResponse(PAGES / 'login.html')
-
-@app.get('/register')
-def register_page(): return FileResponse(PAGES / 'register.html')
-
-@app.get('/greenhouses')
-def greenhouses_page(): return FileResponse(PAGES / 'greenhouses.html')
-
-@app.get('/greenhouses/{greenhouse_id}')
-def greenhouse_page(greenhouse_id: int): return FileResponse(PAGES / 'greenhouse.html')
-
-@app.get('/profile')
-def profile_page(): return FileResponse(PAGES / 'profile.html')
-
-@app.get('/help')
-def help_page(): return FileResponse(PAGES / 'help.html')
-
-@app.get('/greenhouses/{greenhouse_id}/plant-health')
-def plant_health_page(greenhouse_id: int): return FileResponse(PAGES / 'plant-health.html')
-
-@app.get('/greenhouses/{greenhouse_id}/sensor-analytics')
-def sensor_analytics_page(greenhouse_id: int): return FileResponse(PAGES / 'sensor-analytics.html')
-
-@app.get('/greenhouses/{greenhouse_id}/alerts')
-def alerts_page(greenhouse_id: int): return FileResponse(PAGES / 'alerts.html')
-
-@app.get('/styles.css')
-def css(): return FileResponse(PAGES / 'styles.css')
-
-@app.get('/js/{filename}')
-def javascript(filename: str):
-    # Explicit allowlist prevents unintentional file disclosure/path traversal.
-    allowed = {'common.js','home.js','auth.js','greenhouses.js','greenhouse.js','profile.js','analytics.js','workspace.js'}
-    if filename not in allowed: raise HTTPException(404, 'File not found')
-    return FileResponse(PAGES / 'js' / filename, media_type='application/javascript')
-
-
-# v0.8.0: separate greenhouse workspace pages (read-only / safe demo)
-@app.get('/greenhouses/{greenhouse_id}/growth-simulation')
-def growth_simulation_page(greenhouse_id: int): return FileResponse(PAGES / 'growth-simulation.html')
-@app.get('/greenhouses/{greenhouse_id}/ai-assistant')
-def ai_assistant_page(greenhouse_id: int): return FileResponse(PAGES / 'ai-assistant.html')
-@app.get('/greenhouses/{greenhouse_id}/device-control')
-def device_control_page(greenhouse_id: int): return FileResponse(PAGES / 'device-control.html')
-@app.get('/greenhouses/{greenhouse_id}/settings')
-def settings_page(greenhouse_id: int): return FileResponse(PAGES / 'settings.html')
+# Keep webpage routes separate from the database and MQTT API.
+from page_routes import router as website_router
+app.include_router(website_router)

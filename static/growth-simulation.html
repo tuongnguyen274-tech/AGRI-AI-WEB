@@ -1,1 +1,91 @@
-<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Growth Analytics & Simulation | AGRI-AI</title><link rel="stylesheet" href="/styles.css?v=0.8.0"><script defer src="/js/common.js"></script><script defer src="/js/workspace.js?v=0.8.0"></script></head><body data-workspace="growth-simulation"><div id="site-header"></div><main class="container"><a id="overview-link" class="textbtn back" href="/greenhouses">← Greenhouses</a><div class="sectionhead"><div><div class="kicker">AGRI-AI · GREENHOUSE WORKSPACE</div><h2>Growth Analytics & Simulation</h2><p class="muted" id="greenhouse-context">Loading greenhouse…</p></div><span class="badge" id="source-indicator">DEMO</span></div><nav class="analytics-nav" aria-label="Greenhouse pages"><a data-link="overview">Overview</a><a data-link="health">Plant health</a><a data-link="sensors">Sensor analytics</a><a data-link="growth">Growth simulation</a><a data-link="assistant">AI assistant</a><a data-link="devices">Device control</a><a data-link="alerts">Alerts</a><a data-link="settings">Settings</a></nav><div id="page-error" role="alert"></div><section class="card analytics-filters"><label>Data source<select id="source-mode"><option value="dummy">Dummy — simulated</option><option value="real">Real — paired hardware</option></select></label><label>View<select id="scope-type"><option value="greenhouse">Greenhouse average</option><option value="zone">Zone average</option><option value="plot">Individual plot</option></select></label><label id="zone-control" hidden>Zone<select id="zone-picker"></select></label><label id="plot-control" hidden>Plot<select id="plot-picker"></select></label><span class="date-note">Last 30 days · UTC</span></section><section class="analytics-kpis" id="growth-kpis"></section><section class="analytics-dual"><div class="card"><h3>Environmental trends · last 30 days</h3><label>Select sensor <select id="growth-metric"></select></label><div id="growth-chart" class="sensor-chart"></div><p class="muted">Historical daily averages. Missing real sensor days are not interpolated.</p></div><div class="card"><h3>Explore a scenario</h3><p class="muted">Educational what-if example, not a validated crop-growth prediction.</p><label>Relative temperature adjustment (°C)<input id="scenario-temp" type="number" min="-5" max="5" step="0.5" value="0"></label><label>Relative light adjustment (%)<input id="scenario-light" type="number" min="-50" max="50" step="5" value="0"></label><button id="scenario-run" type="button">Preview scenario</button><div id="scenario-result" class="workspace-note"></div></div></section></main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plant Growth | AGRI-AI</title>
+  <link rel="stylesheet" href="/styles.css?v=0.11.5">
+  <script defer src="/js/common.js?v=0.11.3"></script>
+  <script defer src="/js/growth.js?v=0.11.8"></script>
+</head>
+<body>
+  <div id="site-header"></div>
+  <main class="container" id="growth-workspace">
+    <a id="overview-link" class="textbtn back" href="/greenhouses">← Greenhouses</a>
+    <div class="sectionhead">
+      <div>
+        <h2>Plant Growth</h2>
+        <p id="greenhouse-context" class="muted">Loading greenhouse…</p>
+      </div>
+    </div>
+    <nav class="analytics-nav" aria-label="Greenhouse sections"></nav>
+    <p id="growth-message" role="status" aria-live="polite"></p>
+
+    <section class="card growth-section">
+      <h3>1. Add a crop</h3>
+      <form id="batch-form" class="growth-form">
+        <label>Crop name<input name="crop" required maxlength="100" placeholder="Tomato"></label>
+        <label>Planting date<input name="planted_on" type="date" required></label>
+        <label>Zone<select name="zone_id" id="batch-zone"><option value="">Whole greenhouse</option></select></label>
+        <label>Plot<select name="plot_id" id="batch-plot"><option value="">All plots</option></select></label>
+        <button type="submit">Add crop</button>
+      </form>
+    </section>
+
+    <section class="card growth-section">
+      <h3>2. Current crop</h3>
+      <div class="growth-form">
+        <label>Choose crop<select id="batch-picker"><option value="">Select crop</option></select></label>
+        <label>Growth stage
+          <select id="batch-stage">
+            <option value="seeded">Seeded</option>
+            <option value="transplanted">Transplanted</option>
+            <option value="flowering_fruiting">Flowering / fruiting</option>
+            <option value="harvested">Harvested</option>
+          </select>
+        </label>
+        <button id="stage-save" type="button">Save stage</button>
+        <button id="batch-delete" type="button" class="textbtn" style="color:#a22d27">Delete crop</button>
+      </div>
+    </section>
+
+    <section class="card growth-section">
+      <h3>3. Weekly plant check</h3>
+      <form id="checkin-form" class="growth-form">
+        <label>Date<input name="checked_on" type="date" required></label>
+        <label>Plant height (cm)<input name="height_cm" type="number" min="0" step="0.1" placeholder="25"></label>
+        <label>Plant condition
+          <select name="health_score">
+            <option value="">Not recorded</option>
+            <option value="5">Very good</option>
+            <option value="4">Good</option>
+            <option value="3">Okay</option>
+            <option value="2">Needs attention</option>
+            <option value="1">Poor</option>
+          </select>
+        </label>
+        <button type="submit">Save check</button>
+      </form>
+      <h4>Previous checks</h4>
+      <div id="checkin-list" class="growth-records">Select a crop.</div>
+    </section>
+
+    <section class="card growth-section">
+      <h3>4. Farming notes</h3>
+      <form id="note-form" class="growth-form">
+        <label>Date<input name="occurred_on" type="date" required></label>
+        <label>Activity<select name="category">
+          <option value="watering">Watering</option>
+          <option value="fertilizer">Fertilizer</option>
+          <option value="pests">Pests</option>
+          <option value="observation">Observation</option>
+          <option value="other">Other</option>
+        </select></label>
+        <label class="growth-wide">Note<textarea name="text" rows="2" maxlength="2000" placeholder="What happened?" required></textarea></label>
+        <button type="submit">Save note</button>
+      </form>
+      <div id="note-list" class="growth-records">Select a crop.</div>
+    </section>
+  </main>
+</body>
+</html>

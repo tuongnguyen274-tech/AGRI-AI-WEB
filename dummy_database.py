@@ -53,3 +53,16 @@ def build_dummy_zones():
             })
         zones.append({'id': f'zone-{zone_index}', 'name': f'Zone {zone_index}', 'plots': plots})
     return zones
+
+
+# Stored IoT Gateway Simulator history (separate from REAL plot_measurements).
+class GatewayReading(Base):
+ __tablename__='gateway_readings'
+ id:Mapped[int]=mapped_column(primary_key=True)
+ greenhouse_id:Mapped[int]=mapped_column(ForeignKey('greenhouses.id',ondelete='CASCADE'),index=True)
+ zone_id:Mapped[str]=mapped_column(String(80))
+ plot_id:Mapped[str]=mapped_column(String(80))
+ metric:Mapped[str]=mapped_column(String(60))
+ value:Mapped[float]=mapped_column(Float)
+ recorded_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),index=True)
+
