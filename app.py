@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
-from database import User, AuthSession, Greenhouse, IoTDevice, DevicePairing, Zone, Plot, PlotMeasurement, SensorQualityEvent, db_session, init_db
+from database import User, AuthSession, Greenhouse, IoTDevice, RealTelemetryDisplayConfig, DevicePairing, Zone, Plot, PlotMeasurement, SensorQualityEvent, db_session, init_db
 from telemetry import Telemetry, save_telemetry
 from dummy_database import DummyReading, DummyLayout, create_demo_reading, build_dummy_zones
 from sensor_database import SensorReading
@@ -374,6 +374,38 @@ def device_telemetry(body:Telemetry, request:Request, db:Session=Depends(db_sess
     check_greenhouse_mode(db.get(Greenhouse,device.greenhouse_id),'real')
     return save_telemetry(db,device,body)
 
+# Presentation-only freshness settings; not a device-heartbeat or broker timeout.
+DEFAULT_REAL_FRESHNESS_SECONDS = 45
+MIN_REAL_FRESHNESS_SECONDS = 30
+MAX_REAL_FRESHNESS_SECONDS = 6300
+
+class RealFreshnessInput(BaseModel):
+    freshness_seconds: int = Field(ge=MIN_REAL_FRESHNESS_SECONDS, le=MAX_REAL_FRESHNESS_SECONDS)
+
+def real_freshness_seconds(db: Session, greenhouse_id: int) -> int:
+    row = db.get(RealTelemetryDisplayConfig, greenhouse_id)
+    return row.freshness_seconds if row is not None else DEFAULT_REAL_FRESHNESS_SECONDS
+
+@app.get('/api/greenhouses/{greenhouse_id}/telemetry/freshness')
+def get_real_freshness(greenhouse_id: int, user: User=Depends(current_user), db: Session=Depends(db_session)):
+    check_greenhouse_mode(owned_greenhouse(greenhouse_id, user, db), 'real')
+    return {'freshness_seconds': real_freshness_seconds(db, greenhouse_id),
+            'minimum': MIN_REAL_FRESHNESS_SECONDS, 'maximum': MAX_REAL_FRESHNESS_SECONDS}
+
+@app.put('/api/greenhouses/{greenhouse_id}/telemetry/freshness')
+def put_real_freshness(greenhouse_id: int, body: RealFreshnessInput,
+                       user: User=Depends(current_user), db: Session=Depends(db_session)):
+    check_greenhouse_mode(owned_greenhouse(greenhouse_id, user, db), 'real')
+    row = db.get(RealTelemetryDisplayConfig, greenhouse_id)
+    if row is None:
+        row = RealTelemetryDisplayConfig(greenhouse_id=greenhouse_id,
+                                         freshness_seconds=body.freshness_seconds)
+        db.add(row)
+    else:
+        row.freshness_seconds = body.freshness_seconds
+    db.commit()
+    return {'freshness_seconds': row.freshness_seconds}
+
 @app.get('/api/greenhouses/{greenhouse_id}/telemetry/latest')
 def latest_telemetry(greenhouse_id:int, user:User=Depends(current_user), db:Session=Depends(db_session)):
     """Newest measurement EVENT wins, including quality failures; never mix greenhouses."""
@@ -381,13 +413,15 @@ def latest_telemetry(greenhouse_id:int, user:User=Depends(current_user), db:Sess
     check_greenhouse_mode(owned_greenhouse(greenhouse_id,user,db),'real')
     devices=db.scalars(select(IoTDevice).where(IoTDevice.greenhouse_id==greenhouse_id)).all()
     now=datetime.now(timezone.utc)
+    freshness_limit=real_freshness_seconds(db,greenhouse_id)
+    disconnected_after=max(180,freshness_limit*3)
     def aware(ts):return ts.replace(tzinfo=timezone.utc) if ts and ts.tzinfo is None else ts
     result={}
     for dev in devices:
         seen=aware(dev.last_seen_at)
         age=(now-seen).total_seconds() if seen else None
         result[dev.id]={'hardware_id':dev.hardware_id,'last_seen_at':seen.isoformat() if seen else None,
-                        'status':'never_seen' if age is None else ('online' if age<=45 else 'disconnected' if age>180 else 'stale')}
+                        'status':'never_seen' if age is None else ('online' if age<=freshness_limit else 'disconnected' if age>disconnected_after else 'stale')}
     device_ids=set(result)
     found={}
     if device_ids:
@@ -417,7 +451,7 @@ def latest_telemetry(greenhouse_id:int, user:User=Depends(current_user), db:Sess
         if quality=='INVALID':status='invalid'
         elif quality=='MISSING':status='missing'
         elif device_state=='disconnected':status='disconnected'
-        elif not -300<=age<=45:status='stale'
+        elif not -300<=age<=freshness_limit:status='stale'
         else:status='fresh'
         valid=status=='fresh' and quality=='OK'
         value=reading.value if valid else None
@@ -436,7 +470,7 @@ def latest_telemetry(greenhouse_id:int, user:User=Depends(current_user), db:Sess
         plot_statuses.append({'zone_id':zone_id,'plot_id':plot_id,'status':overall,
                               'reason':next((reason for status,st,reason in states if status!='fresh'),'Unconfigured / unavailable sensor')})
     return {'source':'real','devices':list(result.values()),'measurements':measurements,
-            'plot_statuses':plot_statuses,'freshness_seconds':45}
+            'plot_statuses':plot_statuses,'freshness_seconds':freshness_limit}
 
 from analytics_api import make_router
 app.include_router(make_router(current_user))

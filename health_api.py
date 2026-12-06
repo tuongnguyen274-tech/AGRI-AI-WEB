@@ -4,7 +4,7 @@ from collections import defaultdict
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from database import Greenhouse, Zone, Plot, IoTDevice, SensorQualityEvent, db_session
+from database import Greenhouse, Zone, Plot, IoTDevice, SensorQualityEvent, RealTelemetryDisplayConfig, db_session
 from dummy_database import GatewayReading
 from gateway import GatewayConfig, METRICS, profile_for, evaluate, describe_threshold
 from operations import Alert
@@ -47,13 +47,14 @@ def make_health_router(get_user):
                                      'SIMULATED',METRICS.get(r.metric,('', '', None, None))[1]))
             connectivity.append({'name':'Database gateway simulator','status':'running' if cfg and cfg.enabled else 'stopped'})
         else:
-            freshness_limit=45
+            display_config=db.get(RealTelemetryDisplayConfig,greenhouse_id)
+            freshness_limit=display_config.freshness_seconds if display_config else 45
             devices=db.scalars(select(IoTDevice).where(IoTDevice.greenhouse_id==greenhouse_id)).all()
             device_ids={d.id for d in devices}
             for dev in devices:
                 seen=dev.last_seen_at
                 if seen and seen.tzinfo is None:seen=seen.replace(tzinfo=timezone.utc)
-                connectivity.append({'name':dev.hardware_id,'status':'online' if seen and (now-seen).total_seconds()<=45 else 'stale/disconnected'})
+                connectivity.append({'name':dev.hardware_id,'status':'online' if seen and (now-seen).total_seconds()<=freshness_limit else 'stale/disconnected'})
             if device_ids:
                 rows=db.scalars(select(SensorQualityEvent).where(SensorQualityEvent.device_id.in_(device_ids))
                     .order_by(SensorQualityEvent.recorded_at.desc(),SensorQualityEvent.id.desc()).limit(10000)).all()

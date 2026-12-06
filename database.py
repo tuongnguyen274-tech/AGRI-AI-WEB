@@ -42,6 +42,15 @@ class Greenhouse(Base):
     crop: Mapped[str] = mapped_column(String(100), default='')
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
+class RealTelemetryDisplayConfig(Base):
+    """Owner-editable freshness display timeout for a real greenhouse.
+
+    No telemetry, thresholds, MQTT settings or history are modified.
+    """
+    __tablename__ = 'real_telemetry_display_configs'
+    greenhouse_id: Mapped[int] = mapped_column(ForeignKey('greenhouses.id', ondelete='CASCADE'), primary_key=True)
+    freshness_seconds: Mapped[int] = mapped_column(default=45, nullable=False)
+
 class IoTDevice(Base):
     __tablename__ = 'iot_devices'
     id: Mapped[int] = mapped_column(primary_key=True)
