@@ -40,3 +40,8 @@ mqtt/config/passwords.backup
 mqtt/private/*
 !mqtt/private/.gitignore
 /mqtt/data/
+# Local MQTT config snapshots and credentials
+mqtt/config/*.bak
+mqtt/config/passwords*
+# Local ESP32 secrets if copied into this repository
+iot_secrets.h
