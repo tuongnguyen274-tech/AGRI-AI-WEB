@@ -28,7 +28,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Unable to check Docker services.' }
 Write-Host 'Open AGRI-AI at http://localhost:8000' -ForegroundColor Green
 
 if (-not $NoLogWindows) {
-    $services = @('web', 'adapter', 'control')
+    $services = @('web', 'gateway', 'adapter', 'control')
     if ($WithMqttSimulator) { $services += 'mqtt_simulator' }
 
     foreach ($service in $services) {

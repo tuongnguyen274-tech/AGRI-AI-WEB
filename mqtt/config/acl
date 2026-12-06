@@ -12,3 +12,10 @@ topic write agri/v1/devices/ESP32-SIM-001/telemetry
 topic write agri/v1/devices/ESP32-SIM-001/ack
 topic write agri/v1/devices/ESP32-SIM-001/state
 topic read agri/v1/devices/ESP32-SIM-001/command
+
+# Real ESP32 hardware
+user agri_real_001
+topic write agri/v1/devices/ESP32-REAL-001/telemetry
+topic write agri/v1/devices/ESP32-REAL-001/ack
+topic write agri/v1/devices/ESP32-REAL-001/state
+topic read agri/v1/devices/ESP32-REAL-001/command

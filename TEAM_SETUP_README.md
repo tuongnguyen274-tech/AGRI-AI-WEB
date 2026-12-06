@@ -1,4 +1,4 @@
-# AGRI-AI — Teammate Setup Guide (Windows 11)
+\# AGRI-AI — Teammate Setup Guide (Windows 11)
 
 **Purpose:** Clone and run your own local AGRI-AI website without receiving anyone else's `.env`, PostgreSQL database, MQTT passwords, or device keys.
 

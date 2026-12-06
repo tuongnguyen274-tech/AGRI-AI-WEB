@@ -92,9 +92,27 @@ Agri.ready.then(async function startGatewayControls(user) {
 
         get('gateway-enabled').checked = config.enabled;
         get('gateway-interval').value = config.interval_seconds;
-        message.textContent = `${config.enabled ? 'Running' : 'Stopped'} · last sample: ${config.last_generated_at || 'none'}`;
+        showWorkerState(config);
       } catch (error) {
         message.textContent = error.message;
+      }
+    }
+
+    function showWorkerState(config) {
+      if (config.enabled && !config.worker_healthy) {
+        message.textContent = 'Simulator enabled, but gateway worker is OFFLINE. Start the gateway Docker service. Last sample: ' + (config.last_generated_at || 'none');
+      } else {
+        message.textContent = `${config.enabled ? 'Running automatically' : 'Stopped'} · last sample: ${config.last_generated_at || 'none'}`;
+      }
+    }
+
+    // Poll only status; do not overwrite values while a farmer is editing inputs.
+    async function refreshWorkerStatus() {
+      try {
+        const config = await Agri.api(apiPath('/gateway'));
+        showWorkerState(config);
+      } catch (error) {
+        message.textContent = 'Simulator status unavailable: ' + error.message;
       }
     }
 
@@ -108,7 +126,7 @@ Agri.ready.then(async function startGatewayControls(user) {
           };
         }
 
-        await Agri.api(apiPath('/gateway'), {
+        const saved = await Agri.api(apiPath('/gateway'), {
           method: 'PUT',
           body: JSON.stringify({
             enabled: get('gateway-enabled').checked,
@@ -117,7 +135,8 @@ Agri.ready.then(async function startGatewayControls(user) {
           })
         });
 
-        message.textContent = 'Simulator settings saved.';
+        showWorkerState(saved);
+        window.dispatchEvent(new Event('agri-gateway-updated'));
       } catch (error) {
         message.textContent = error.message;
       }
@@ -138,6 +157,10 @@ Agri.ready.then(async function startGatewayControls(user) {
     get('gateway-save').addEventListener('click', saveSimulatorSettings);
     get('gateway-sample').addEventListener('click', generateOneSample);
     await loadSimulatorSettings();
+    const statusTimer = window.setInterval(() => {
+      if (!document.hidden) refreshWorkerStatus();
+    }, 10000);
+    window.addEventListener('pagehide', () => clearInterval(statusTimer), {once: true});
   }
 
   // --------------------------------------------------------------------

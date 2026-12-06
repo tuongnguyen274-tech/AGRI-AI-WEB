@@ -43,6 +43,11 @@ class GatewayConfig(Base):
  ranges:Mapped[dict]=mapped_column(JSON,default=dict)
  last_generated_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
 
+class GatewayWorkerStatus(Base):
+ __tablename__='gateway_worker_status'
+ id:Mapped[int]=mapped_column(primary_key=True)
+ heartbeat_at:Mapped[datetime]=mapped_column(DateTime(timezone=True))
+
 class DailyClosure(Base):
  __tablename__='daily_closures'
  __table_args__=(UniqueConstraint('greenhouse_id','mode','day',name='uq_daily_closure_gh_mode_day'),)

@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
-from database import User, Greenhouse, IoTDevice, DevicePairing, Zone, Plot, PlotMeasurement, SensorQualityEvent, db_session, init_db
+from database import User, AuthSession, Greenhouse, IoTDevice, DevicePairing, Zone, Plot, PlotMeasurement, SensorQualityEvent, db_session, init_db
 from telemetry import Telemetry, save_telemetry
 from dummy_database import DummyReading, DummyLayout, create_demo_reading, build_dummy_zones
 from sensor_database import SensorReading
@@ -55,17 +55,48 @@ def verify(password, stored):
         return hmac.compare_digest(derived, bytes.fromhex(key))
     except (ValueError, TypeError): return False
 
+SESSION_LIFETIME = timedelta(days=7)
+
+def decode_session(request, db):
+    token = request.cookies.get('agri_session')
+    if not token:
+        raise HTTPException(401, 'Please log in')
+    try:
+        payload = signer.loads(token, max_age=int(SESSION_LIFETIME.total_seconds()))
+        user_id = int(payload['uid'])
+        session_id = payload['sid']
+        if not isinstance(session_id, str) or len(session_id) < 32:
+            raise ValueError('Invalid session')
+    except (BadSignature, SignatureExpired, ValueError, TypeError, KeyError):
+        raise HTTPException(401, 'Session expired')
+    digest = hashlib.sha256(session_id.encode()).hexdigest()
+    row = db.get(AuthSession, digest)
+    now = datetime.now(timezone.utc)
+    if not row or row.user_id != user_id:
+        raise HTTPException(401, 'Session revoked')
+    expiry = row.expires_at
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    if expiry <= now:
+        raise HTTPException(401, 'Session expired')
+    return user_id, row
+
 def current_user(request:Request, db:Session=Depends(db_session)):
-    token=request.cookies.get('agri_session')
-    if not token: raise HTTPException(401,'Please log in')
-    try: user_id=int(signer.loads(token,max_age=60*60*24*7))
-    except (BadSignature,SignatureExpired,ValueError): raise HTTPException(401,'Session expired')
-    user=db.get(User,user_id)
-    if not user: raise HTTPException(401,'Account not found')
+    user_id, _ = decode_session(request, db)
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(401, 'Account not found')
     return user
 
-def cookie(response, user_id):
-    response.set_cookie('agri_session', signer.dumps(str(user_id)), httponly=True, secure=secure_cookie, samesite='lax', max_age=604800, path='/')
+def cookie(response, user_id, db):
+    session_id = secrets.token_urlsafe(32)
+    db.add(AuthSession(token_hash=hashlib.sha256(session_id.encode()).hexdigest(),
+                       user_id=user_id,
+                       expires_at=datetime.now(timezone.utc) + SESSION_LIFETIME))
+    db.commit()
+    # No max_age/expires: browser-session cookie (browser restore can preserve it).
+    response.set_cookie('agri_session', signer.dumps({'uid':user_id,'sid':session_id}),
+                        httponly=True, secure=secure_cookie, samesite='lax', path='/')
 
 def user_json(u): return {'id':u.id,'name':u.name,'email':u.email}
 def greenhouse_json(g):
@@ -131,18 +162,26 @@ def register(body:RegisterInput,response:Response,db:Session=Depends(db_session)
     if '@' not in email or '.' not in email.split('@')[-1]: raise HTTPException(422,'Invalid email address')
     if db.scalar(select(User).where(User.email==email)): raise HTTPException(409,'Email is already registered')
     user=User(name=body.name.strip(),email=email,password_hash=password_hash(body.password))
-    db.add(user);db.commit();db.refresh(user);ensure_simulator_greenhouse(db,user.id);cookie(response,user.id)
+    db.add(user);db.commit();db.refresh(user);ensure_simulator_greenhouse(db,user.id);cookie(response,user.id,db)
     return {'user':user_json(user)}
 @app.post('/api/auth/login')
 def login(body:AuthInput,response:Response,db:Session=Depends(db_session)):
     user=db.scalar(select(User).where(User.email==body.email.strip().lower()))
     if not user or not verify(body.password,user.password_hash): raise HTTPException(401,'Invalid email or password')
     ensure_simulator_greenhouse(db,user.id)
-    cookie(response,user.id)
+    cookie(response,user.id,db)
     return {'user':user_json(user)}
 @app.post('/api/auth/logout')
-def logout(response:Response):
-    response.delete_cookie('agri_session',path='/');return {'ok':True}
+def logout(request:Request, response:Response, db:Session=Depends(db_session)):
+    # Invalidate the exact server-side session, even if the browser retained a copy.
+    try:
+        _, session = decode_session(request, db)
+        db.delete(session)
+        db.commit()
+    except HTTPException:
+        pass
+    response.delete_cookie('agri_session', path='/', secure=secure_cookie, samesite='lax')
+    return {'ok':True}
 @app.get('/api/auth/me')
 def me(user:User=Depends(current_user)): return {'user':user_json(user)}
 @app.get('/api/greenhouses')

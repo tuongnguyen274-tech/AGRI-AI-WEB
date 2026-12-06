@@ -5,7 +5,7 @@ from pydantic import BaseModel,Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from database import Greenhouse,db_session
-from gateway import GatewayConfig,MonitoringProfile,METRICS,generate_gateway,profile_for,rollup_closed_days,evaluate,describe_threshold,plot_health_status
+from gateway import GatewayConfig,GatewayWorkerStatus,MonitoringProfile,METRICS,generate_gateway,profile_for,rollup_closed_days,evaluate,describe_threshold,plot_health_status
 
 class Range(BaseModel):
  minimum:float
@@ -39,7 +39,12 @@ def make_gateway_router(get_user):
  def read_gateway(greenhouse_id:int,user=Depends(get_user),db:Session=Depends(db_session)):
   only_simulator(owner(greenhouse_id,user,db))
   c=db.get(GatewayConfig,greenhouse_id)
-  return {'enabled':bool(c.enabled) if c else False,'interval_seconds':c.interval_seconds if c else 60,
+  worker=db.get(GatewayWorkerStatus,1)
+  heartbeat=worker.heartbeat_at if worker else None
+  if heartbeat and heartbeat.tzinfo is None:heartbeat=heartbeat.replace(tzinfo=timezone.utc)
+  healthy=bool(heartbeat and 0 <= (datetime.now(timezone.utc)-heartbeat).total_seconds() <= 15)
+  return {'worker_healthy':healthy,'worker_last_seen_at':heartbeat.isoformat() if heartbeat else None,
+          'enabled':bool(c.enabled) if c else False,'interval_seconds':c.interval_seconds if c else 60,
           'ranges':c.ranges if c else {k:list(v[3]) for k,v in METRICS.items()},
           'last_generated_at':c.last_generated_at.isoformat() if c and c.last_generated_at else None,
           'is_simulated':True}
@@ -63,6 +68,9 @@ def make_gateway_router(get_user):
  def sample(greenhouse_id:int,user=Depends(get_user),db:Session=Depends(db_session)):
   only_simulator(owner(greenhouse_id,user,db))
   c=db.get(GatewayConfig,greenhouse_id)
+  if c is None or not c.enabled:raise HTTPException(409,'Enable gateway simulator first')
+  # Serialize manual sample generation with background worker (no overlapping batches).
+  c=db.scalar(select(GatewayConfig).where(GatewayConfig.greenhouse_id==greenhouse_id).with_for_update())
   if c is None or not c.enabled:raise HTTPException(409,'Enable gateway simulator first')
   return {'saved':generate_gateway(db,greenhouse_id),'source':'SIMULATED'}
  @router.get('/gateway/latest')

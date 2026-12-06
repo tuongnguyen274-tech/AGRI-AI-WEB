@@ -1,0 +1,14 @@
+# Existing adapter identity: telemetry and device feedback in, commands out.
+user agri_adapter
+topic read agri/v1/devices/+/telemetry
+topic read agri/v1/devices/+/ack
+topic read agri/v1/devices/+/state
+topic write agri/v1/devices/+/command
+
+# Broker-side isolation for the provisioned demonstration device.
+# Replace hardware IDs and assign per-device accounts in production.
+user agri_sim_001
+topic write agri/v1/devices/ESP32-SIM-001/telemetry
+topic write agri/v1/devices/ESP32-SIM-001/ack
+topic write agri/v1/devices/ESP32-SIM-001/state
+topic read agri/v1/devices/ESP32-SIM-001/command
