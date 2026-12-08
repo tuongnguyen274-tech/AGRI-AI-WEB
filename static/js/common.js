@@ -60,7 +60,6 @@ function buildHeader(user) {
   const accountLinks = user
     ? `
       <span class="welcome">Hi, ${Agri.escape(user.name)}</span>
-      <a id="notification-bell" class="textbtn" href="/greenhouses" title="Unread notifications">🔔 <span id="global-unread-count">0</span></a>
       <a class="avatar action-link" href="/profile" aria-label="My profile">
         ${Agri.escape(user.name.slice(0, 2).toUpperCase())}
       </a>
@@ -114,23 +113,6 @@ Agri.ready = (async function initializeWebsite() {
 
   return Agri.user;
 })();
-
-// Notification count uses an authenticated, cross-greenhouse owner-scoped API.
-Agri.ready.then(user => {
-  if (!user) return;
-  const counter=document.getElementById('global-unread-count');
-  if (!counter) return;
-  const greenhouse=location.pathname.match(/^\/greenhouses\/(\d+)/);
-  if (greenhouse)document.getElementById('notification-bell').href=`/greenhouses/${greenhouse[1]}/operations?tab=alerts`;
-  async function update(){
-    try{const data=await Agri.api('/notifications/summary');counter.textContent=data.unread;}
-    catch(e){console.warn('Notification count unavailable:',e.message);}
-  }
-  update();
-  const timer=setInterval(()=>{if(!document.hidden)update();},15000);
-  addEventListener('pagehide',()=>clearInterval(timer),{once:true});
-});
-
 
 // One navigation definition for the whole greenhouse workspace.
 // Edit these labels to rename a section across every page.

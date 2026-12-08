@@ -12,6 +12,20 @@ async function refreshGreenhouses() {
     card.className = 'card ghcard';
     const info = document.createElement('div');
     info.innerHTML = `<div class="ghicon">🏡</div><h3>${Agri.escape(greenhouse.name)}</h3><p class="muted">${Agri.escape(greenhouse.location || 'Location not set')} · ${Agri.escape(greenhouse.crop || 'Crop not set')}</p><span class="badge">${greenhouse.is_simulator ? 'SIMULATOR · Permanent' : 'REAL · Hardware greenhouse'}</span>`;
+    // Current issues only: active + acknowledged, resolved excluded.
+    const alertCount = Number(greenhouse.current_alert_count);
+    const count = Number.isSafeInteger(alertCount) && alertCount >= 0 ? alertCount : 0;
+    const alertLine = document.createElement('p');
+    alertLine.className = 'muted greenhouse-alert-count';
+    if (count > 0) {
+      const alertLink = document.createElement('a');
+      alertLink.href = `/greenhouses/${greenhouse.id}/operations?tab=alerts`;
+      alertLink.textContent = `Current alerts: ${count}`;
+      alertLine.append(alertLink);
+    } else {
+      alertLine.textContent = 'Current alerts: 0';
+    }
+    info.append(alertLine);
     const actions = document.createElement('div');
     actions.className = 'cardbottom';
     const remove = document.createElement('button');

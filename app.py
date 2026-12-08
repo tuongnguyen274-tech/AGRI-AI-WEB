@@ -377,7 +377,7 @@ def device_telemetry(body:Telemetry, request:Request, db:Session=Depends(db_sess
 # Presentation-only freshness settings; not a device-heartbeat or broker timeout.
 DEFAULT_REAL_FRESHNESS_SECONDS = 45
 MIN_REAL_FRESHNESS_SECONDS = 30
-MAX_REAL_FRESHNESS_SECONDS = 6300
+MAX_REAL_FRESHNESS_SECONDS = 7200
 
 class RealFreshnessInput(BaseModel):
     freshness_seconds: int = Field(ge=MIN_REAL_FRESHNESS_SECONDS, le=MAX_REAL_FRESHNESS_SECONDS)

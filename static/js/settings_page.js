@@ -22,12 +22,12 @@ Agri.ready.then(async function loadGreenhouseSettings(user) {
       try {
         const settings = await Agri.api(`/greenhouses/${greenhouseId}/telemetry/freshness`);
         input.value = settings.freshness_seconds;
-        msg.textContent = `Currently ${settings.freshness_seconds} seconds (30–6300 allowed).`;
+        msg.textContent = `Currently ${settings.freshness_seconds} seconds (30–7200 allowed).`;
       } catch (error) { msg.textContent = error.message; }
       btn.addEventListener('click', async () => {
         const seconds = Number(input.value);
-        if (!Number.isInteger(seconds) || seconds < 30 || seconds > 6300) {
-          msg.textContent = 'Enter a whole number from 30 to 6300 seconds.';
+        if (!Number.isInteger(seconds) || seconds < 30 || seconds > 7200) {
+          msg.textContent = 'Enter a whole number from 30 to 7200 seconds.';
           return;
         }
         btn.disabled = true;
