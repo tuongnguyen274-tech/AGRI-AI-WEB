@@ -187,7 +187,23 @@ def me(user:User=Depends(current_user)): return {'user':user_json(user)}
 @app.get('/api/greenhouses')
 def list_greenhouses(user:User=Depends(current_user),db:Session=Depends(db_session)):
     ensure_simulator_greenhouse(db,user.id)
-    return {'greenhouses':[greenhouse_json(g) for g in db.scalars(select(Greenhouse).where(Greenhouse.owner_id==user.id).order_by(Greenhouse.is_simulator.desc(),Greenhouse.id.desc())).all()]}
+    from sqlalchemy import func
+    greenhouses = db.scalars(
+        select(Greenhouse).where(Greenhouse.owner_id == user.id)
+        .order_by(Greenhouse.is_simulator.desc(), Greenhouse.id.desc())
+    ).all()
+    counts = {}
+    if greenhouses:
+        counts = dict(db.execute(
+            select(Alert.greenhouse_id, func.count(func.distinct(Alert.fingerprint)))
+            .where(Alert.greenhouse_id.in_([g.id for g in greenhouses]))
+            .where(Alert.lifecycle.in_(['active', 'acknowledged']))
+            .group_by(Alert.greenhouse_id)
+        ).all())
+    return {'greenhouses': [
+        {**greenhouse_json(g), 'current_alert_count': counts.get(g.id, 0)}
+        for g in greenhouses
+    ]}
 @app.post('/api/greenhouses',status_code=201)
 def add_greenhouse(body:GreenhouseInput,user:User=Depends(current_user),db:Session=Depends(db_session)):
     g=Greenhouse(owner_id=user.id,name=body.name.strip(),location=body.location.strip(),crop=body.crop.strip())

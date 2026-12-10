@@ -13,11 +13,13 @@ async function refreshGreenhouses() {
     const info = document.createElement('div');
     info.innerHTML = `<div class="ghicon">🏡</div><h3>${Agri.escape(greenhouse.name)}</h3><p class="muted">${Agri.escape(greenhouse.location || 'Location not set')} · ${Agri.escape(greenhouse.crop || 'Crop not set')}</p><span class="badge">${greenhouse.is_simulator ? 'SIMULATOR · Permanent' : 'REAL · Hardware greenhouse'}</span>`;
     // Current issues only: active + acknowledged, resolved excluded.
-    const alertCount = Number(greenhouse.current_alert_count);
-    const count = Number.isSafeInteger(alertCount) && alertCount >= 0 ? alertCount : 0;
+    const count = greenhouse.current_alert_count;
+    const hasCount = Number.isSafeInteger(count) && count >= 0;
     const alertLine = document.createElement('p');
     alertLine.className = 'muted greenhouse-alert-count';
-    if (count > 0) {
+    if (!hasCount) {
+      alertLine.textContent = 'Current alerts: unavailable';
+    } else if (count > 0) {
       const alertLink = document.createElement('a');
       alertLink.href = `/greenhouses/${greenhouse.id}/operations?tab=alerts`;
       alertLink.textContent = `Current alerts: ${count}`;
