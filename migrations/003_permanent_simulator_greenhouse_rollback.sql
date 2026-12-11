@@ -1,0 +1,3 @@
+-- Safe rollback: restore prior application, leave simulator/data intact.
+-- Do not drop simulator greenhouse rows or stored readings.
+-- The is_simulator column/index can remain in the database harmlessly.

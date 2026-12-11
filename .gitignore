@@ -1,0 +1,47 @@
+
+# Secret credentials
+.env
+.env.*
+!.env.example
+
+# Python temporary files
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Private keys
+*.pem
+*.key
+
+# Database exports and backups
+backups/
+*.dump
+*.sql.gz
+
+# MQTT secrets
+mqtt/config/passwords
+mqtt/config/passwords.backup
+mqtt/private/*
+!mqtt/private/.gitignore
+/mqtt/data/
+# Local MQTT config snapshots and credentials
+mqtt/config/*.bak
+mqtt/config/passwords*
+# Local ESP32 secrets if copied into this repository
+iot_secrets.h

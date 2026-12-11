@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in | AGRI-AI</title>
+  <link rel="stylesheet" href="/styles.css?v=0.11.2">
+  <script src="/js/common.js?v=20261207-bell-removed-3" defer></script>
+  <script src="/js/auth.js" defer></script>
+</head>
+<body data-page="login">
+  <div id="site-header"></div>
+  <main class="authwrap">
+    <form class="authbox" id="auth-form" data-mode="login">
+      <div class="kicker">🌱 AGRI-AI ACCOUNT</div>
+      <h1>Welcome back</h1>
+      <p class="muted">Sign in to access your greenhouses.</p>
+      
+      <label class="field">Email address<input name="email" type="email" autocomplete="email" required placeholder="you@example.com"></label>
+      <label class="field">Password<input name="password" type="password" minlength="8" maxlength="128" autocomplete="current-password" required placeholder="Minimum 8 characters"></label>
+      <div id="form-message" role="alert"></div>
+      <button class="primary full" type="submit">Log in</button>
+      <p class="center muted">New to AGRI-AI? <a href="/register">Sign up</a></p>
+    </form>
+  </main>
+</body>
+</html>

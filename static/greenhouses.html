@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My greenhouses | AGRI-AI</title>
+  <link rel="stylesheet" href="/styles.css?v=0.11.8-alertcards">
+  <script src="/js/common.js?v=20261207-bell-removed-3" defer></script>
+  <script src="/js/greenhouses.js?v=0.11.9-alertcounts" defer></script>
+</head>
+<body data-page="greenhouses">
+  <div id="site-header"></div>
+  <main class="container">
+    <a class="textbtn back" href="/">← Back to applications</a>
+    <div class="sectionhead">
+      <div><div class="kicker">AGRI-AI WORKSPACE</div><h2>Select your greenhouse</h2></div>
+      <button class="primary" id="new-greenhouse">+ Add greenhouse</button>
+    </div>
+    <section class="greenhouses" id="greenhouse-list"><p class="muted">Loading your greenhouses…</p></section>
+    <section id="create-area" hidden>
+      <form id="greenhouse-form" class="card" style="max-width:550px;margin-top:18px">
+        <h3>Add a greenhouse</h3>
+        <label class="field">Greenhouse name<input name="name" minlength="2" maxlength="100" required placeholder="Greenhouse A"></label>
+        <label class="field">Location<input name="location" maxlength="150" placeholder="Ho Chi Minh City"></label>
+        <label class="field">Crop type<input name="crop" maxlength="100" placeholder="Tomatoes"></label>
+        <div id="greenhouse-error" role="alert"></div><button class="primary full" type="submit">Create greenhouse</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

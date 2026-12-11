@@ -1,0 +1,10 @@
+services:
+  vision:
+    build: ./vision_service
+    ports:
+      - "127.0.0.1:8001:8001"
+    environment:
+      YOLO_MODEL_PATH: /app/models/best.pt
+    volumes:
+      - ./vision_service/models:/app/models:ro
+    restart: unless-stopped

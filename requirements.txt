@@ -1,0 +1,9 @@
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30,<1
+SQLAlchemy>=2.0,<3
+psycopg[binary]>=3.2,<4
+itsdangerous>=2.2,<3
+paho-mqtt>=2.1,<3
+google-genai
+python-multipart
+httpx

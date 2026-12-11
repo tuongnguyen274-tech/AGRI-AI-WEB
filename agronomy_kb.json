@@ -1,0 +1,44 @@
+[
+  {
+    "id": "lettuce_optimal_ranges",
+    "title": "Ngưỡng môi trường và dinh dưỡng chuẩn cho xà lách nhà kính",
+    "tags": ["ngưỡng", "chuẩn", "nhiệt độ", "độ ẩm", "vpd", "ph", "ec", "ánh sáng", "tổng quan", "sinh trưởng"],
+    "content": "Xà lách phát triển tối ưu ở nhiệt độ ban ngày 18-24°C (ngưỡng chịu đựng tối đa 28-30°C), ban đêm 14-18°C; độ ẩm không khí 55-75%; VPD lý tưởng 0.8-1.2 kPa (cây con 0.6-0.9 kPa). Thủy canh/giá thể: pH 5.8-6.5, EC 0.8-1.2 mS/cm (giai đoạn cây con) và 1.2-1.8 mS/cm (giai đoạn phát triển tán). Độ ẩm giá thể nên giữ 45-65%. Ánh sáng phù hợp 12.000-20.000 lux (12-14 giờ/ngày)."
+  },
+  {
+    "id": "lettuce_tipburn",
+    "title": "Phác đồ xử lý cháy mép lá / cháy đầu lá (Tipburn) trên xà lách",
+    "tags": ["cháy mép", "cháy đầu lá", "tipburn", "khô mép", "nâu mép", "thiếu canxi", "calcium", "abnormal_leaf", "vpd"],
+    "content": "Dấu hiệu: mép lá non hoặc đầu lá chuyển nâu, khô giòn, cong nhẹ. Nguyên nhân chính: cây không vận chuyển đủ Canxi (Ca) lên lá non do thoát hơi nước kém (độ ẩm quá cao >80%, VPD <0.5 kPa, không khí tù đọng) hoặc cây lớn quá nhanh dưới nhiệt độ/ánh sáng cao. Xử lý: (1) Bật quạt lưu thông không khí thổi nhẹ qua tán lá để kích thích thoát hơi nước; (2) Hạ nhiệt độ xuống dưới 25°C và giữ VPD 0.8-1.1 kPa; (3) Kiểm tra pH (giữ 5.8-6.2) và EC không quá cao (>2.0 mS/cm gây cản trở hút Ca); (4) Không phun phân bón lá giữa trưa nắng gắt."
+  },
+  {
+    "id": "lettuce_chlorosis_yellowing",
+    "title": "Phác đồ xử lý vàng lá / mất diệp lục (Chlorosis) trên xà lách",
+    "tags": ["vàng lá", "nhạt màu", "thiếu đạm", "thiếu sắt", "dinh dưỡng", "ph", "ec", "abnormal_leaf"],
+    "content": "Dấu hiệu: lá chuyển vàng nhạt hoặc vàng gân. Phân biệt nhanh: (1) Vàng đều từ lá già bên dưới -> thường thiếu Đạm (N) hoặc EC quá thấp (<0.8 mS/cm); (2) Vàng lá non nhưng gân còn xanh -> thường thiếu Sắt (Fe) hoặc bị khóa dinh dưỡng do pH vượt trên 6.8; (3) Vàng kèm mềm nhũn gốc -> úng rễ, thiếu oxy vùng rễ. Xử lý: Đo lại pH (điều chỉnh về 5.8-6.3) và EC (bổ sung dung dịch về 1.2-1.6 mS/cm); nếu trồng giá thể bị ẩm >75%, tạm dừng bơm tưới và kiểm tra thoát nước/màu rễ (rễ khỏe màu trắng, rễ úng chuyển nâu nhớt)."
+  },
+  {
+    "id": "lettuce_fungal_mildew_rot",
+    "title": "Phác đồ xử lý đốm lá, nấm sương mai và thối nhũn do ẩm cao",
+    "tags": ["đốm lá", "đốm nâu", "nấm", "sương mai", "thối nhũn", "mốc", "ẩm cao", "abnormal_leaf", "bệnh"],
+    "content": "Dấu hiệu: xuất hiện đốm vàng góc cạnh, đốm nâu/đen, lớp mốc trắng mặt dưới lá hoặc mép lá mềm nhũn có mùi. Nguyên nhân: độ ẩm không khí kéo dài >80%, VPD <0.5 kPa, đọng sương trên lá qua đêm và thiếu thông gió. Xử lý: (1) Bật quạt thông gió/mở mái che ngay để hạ ẩm xuống 60-70%; (2) Tỉa bỏ lá bệnh nặng và thu gom ra khỏi nhà kính tránh lây lan bào tử; (3) Không tưới phun lên lá vào chiều tối; (4) Nếu bệnh lan rộng, dùng chế phẩm sinh học (Trichoderma/Bacillus subtilis hoặc đồng hữu cơ liều nhẹ) vào sáng sớm hoặc chiều mát."
+  },
+  {
+    "id": "lettuce_heat_stress_bolting",
+    "title": "Phác đồ xử lý stress nhiệt, héo rũ và hiện tượng lên ngồng (Bolting)",
+    "tags": ["nóng", "nhiệt độ cao", "héo", "rũ lá", "lên ngồng", "bolting", "đắng", "vpd cao", "nắng gắt"],
+    "content": "Dấu hiệu: lá rũ mềm vào buổi trưa, mép lá cong lên, thân vươn dài bất thường (lên ngồng làm lá bị đắng). Nguyên nhân: nhiệt độ không khí >28-30°C kéo dài, VPD >1.4 kPa làm cây thoát hơi nước nhanh hơn tốc độ hút của rễ, hoặc nhiệt độ dung dịch/đất >26°C làm giảm oxy hòa tan. Xử lý: (1) Bật quạt thông gió và mở mái che/kéo lưới cắt nắng (giảm 30-50% cường độ sáng giữa trưa); (2) Tăng tần suất tưới ngắn (pulse irrigation) nếu độ ẩm giá thể thấp; (3) Hạ nhiệt vùng rễ/bể dinh dưỡng xuống dưới 24°C."
+  },
+  {
+    "id": "lettuce_pest_damage",
+    "title": "Phác đồ xử lý lá bị thủng, xoăn hoặc côn trùng chích hút",
+    "tags": ["sâu", "thủng lá", "rệp", "bọ trĩ", "xoăn lá", "côn trùng", "gặm nhấm", "abnormal_leaf"],
+    "content": "Dấu hiệu: lá có lỗ thủng không đều (sâu ăn lá), lá non xoăn/biến dạng hoặc có chấm bạc/mật dính (bọ trĩ, rệp mềm, bọ phấn). Xử lý: (1) Kiểm tra mặt dưới lá và ngọn non; (2) Treo bẫy dính vàng/xanh quanh luống bị ảnh hưởng; (3) Cắt tỉa lá hư hại nặng; (4) Phun dầu neem (Neem oil) hoặc chế phẩm sinh học Bt vào chiều mát (tuyệt đối không phun khi nắng gắt >30°C để tránh cháy lá)."
+  },
+  {
+    "id": "yolo_abnormal_leaf_protocol",
+    "title": "Quy trình kiểm tra chéo khi YOLOv8 phát hiện abnormal_leaf",
+    "tags": ["yolo", "abnormal_leaf", "bất thường", "ảnh", "camera", "quét", "phân tích"],
+    "content": "Khi hệ thống thị giác YOLOv8 phát hiện nhãn `abnormal_leaf`: (1) Đánh giá tỷ lệ lá bất thường trên tổng số lá phát hiện (tỷ lệ >25% hoặc >=3 lá là mức cần kiểm tra trực tiếp ngay tại luống); (2) Đối chiếu trực quan trên ảnh (vàng lá -> nghi dinh dưỡng/pH; cháy mép -> nghi VPD/Canxi; đốm nâu/thối -> nghi nấm/ẩm cao; lỗ thủng/xoăn -> nghi sâu/rệp); (3) Kết hợp cảm biến hiện tại để loại trừ nguyên nhân môi trường trước khi can thiệp phân thuốc; (4) Lưu ghi chú vào Growth Tracker để theo dõi tiến triển sau 24-48 giờ."
+  }
+]

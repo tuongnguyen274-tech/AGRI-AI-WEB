@@ -1,0 +1,12 @@
+services:
+  gateway:
+    build: .
+    command: ["python", "gateway_worker.py"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://agri:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/agri
+    depends_on:
+      db:
+        condition: service_healthy
+      web:
+        condition: service_started
+    restart: unless-stopped

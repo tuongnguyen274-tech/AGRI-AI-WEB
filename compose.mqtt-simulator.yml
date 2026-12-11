@@ -1,0 +1,20 @@
+# Optional: requires a paired ESP32-SIM-001 real-mode device, broker ACL,
+# and user-provided mqtt/private/simulator_password (never commit it).
+services:
+  mqtt_simulator:
+    build: .
+    command: ["python", "mqtt_hardware_sim.py"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://agri:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/agri
+      MQTT_HOST: mqtt
+      MQTT_SIM_DEVICE_ID: ESP32-SIM-001
+      MQTT_SIM_USERNAME: agri_sim_001
+      MQTT_SIM_PASSWORD_FILE: /run/agri_secrets/simulator_password
+    volumes:
+      - ./mqtt/private:/run/agri_secrets:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      mqtt:
+        condition: service_started
+    restart: unless-stopped

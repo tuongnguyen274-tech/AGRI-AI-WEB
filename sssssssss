@@ -1,0 +1,21 @@
+ .gitignore                                         |   7 [32m+[m[31m-[m
+ CHANGELOG_FRESHNESS.md                             |  23 [31m--[m
+ CHANGELOG_SESSION_GATEWAY_FIX.md                   |  38 [31m----[m
+ CLEANUP_REPORT.md                                  |  52 [32m+++++[m
+ DEMO_REAL_START.cmd                                |   5 [32m+[m
+ DEMO_REAL_START.ps1                                |  55 [32m+++++[m
+ DEMO_REAL_STOP.cmd                                 |   6 [32m+[m
+ DEMO_v0.11.0.md                                    |  41 [31m----[m
+ INSTALL_AND_CHANGELOG.md                           |  27 [31m---[m
+ INSTALL_FRESHNESS.md                               |  22 [31m--[m
+ INSTALL_SESSION_GATEWAY_FIX.md                     |  93 [31m--------[m
+ MQTT_STAGE1_SETUP.md                               | 113 [31m----------[m
+ README.md                                          | 238 [32m++++++++++++++[m[31m-------[m
+ README_SIMPLE.md                                   | 122 [31m-----------[m
+ README_START_v0.11.0.md                            |  86 [31m--------[m
+ TEAM_SETUP_README.md                               | 185 [31m----------------[m
+ compose.mqtt.yml                                   |   2 [32m+[m[31m-[m
+ DEVICE_PROTOCOL.md => docs/DEVICE_PROTOCOL.md      |   0
+ .../MQTT_PROTOCOL_v0.11.0.md                       |   0
+ static/mqtt-debug.html                             |   1 [31m-[m
+ 20 files changed, 290 insertions(+), 826 deletions(-)

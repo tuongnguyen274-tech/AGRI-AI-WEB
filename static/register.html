@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Register | AGRI-AI</title>
+  <link rel="stylesheet" href="/styles.css?v=0.11.2">
+  <script src="/js/common.js?v=20261207-bell-removed-3" defer></script>
+  <script src="/js/auth.js" defer></script>
+</head>
+<body data-page="register">
+  <div id="site-header"></div>
+  <main class="authwrap">
+    <form class="authbox" id="auth-form" data-mode="register">
+      <div class="kicker">🌱 AGRI-AI ACCOUNT</div>
+      <h1>Create your account</h1>
+      <p class="muted">Start your smart farming workspace.</p>
+      <label class="field">Your name<input name="name" autocomplete="name" minlength="2" maxlength="100" required placeholder="Emma Green"></label>
+      <label class="field">Email address<input name="email" type="email" autocomplete="email" required placeholder="you@example.com"></label>
+      <label class="field">Password<input name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required placeholder="Minimum 8 characters"></label>
+      <div id="form-message" role="alert"></div>
+      <button class="primary full" type="submit">Create account</button>
+      <p class="center muted">Already have an account? <a href="/login">Log in</a></p>
+    </form>
+  </main>
+</body>
+</html>
