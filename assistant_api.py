@@ -428,7 +428,7 @@ def make_assistant_router(get_user):
                 contents.append(types.Content(role='user', parts=user_parts))
                 client = get_gemini_client(api_key) 
                 response = None
-                models_to_try = [os.getenv('GEMINI_MODEL', 'gemini-2.5-flash').strip()]
+                models_to_try = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
                 for idx, model_name in enumerate(models_to_try):
                     try:
                         response = client.models.generate_content(
