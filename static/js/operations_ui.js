@@ -24,6 +24,11 @@ Agri.ready.then(async user => {
   const title = document.getElementById('operation-title');
   if (title) title.textContent = viewTitle[page] || 'Operations';
   function statusMessage(text){errorBox.textContent=text;}
+  function formatAiAdvice(text) {
+    return esc(text)
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\n/g, '<br>');
+  }
   function date(value){return value ? new Date(value).toLocaleString() : '—';}
 
   async function loadAlerts(){
@@ -46,6 +51,8 @@ Agri.ready.then(async user => {
           <div class="alert-details">${esc(alert.message)}</div>
           <small class="alert-time">${esc(alert.zone_id || 'Greenhouse')}${alert.plot_id ? ' / ' + esc(alert.plot_id) : ''}
             · ${date(alert.last_seen_at)} · ${alert.occurrences} times</small>
+          ${alert.ai_advice ? `<div class="alert-ai-body"><strong>AI suggestion:</strong>${formatAiAdvice(alert.ai_advice)}</div>` : ''}
+          <div class="alert-ai-link"><a class="secondary action-link" href="/greenhouses/${id}/ai-assistant?${new URLSearchParams({scope: alert.plot_id ? 'plot' : (alert.zone_id ? 'zone' : 'greenhouse'), zone_id: alert.zone_id || '', plot_id: alert.plot_id || '', prompt: `Explain this ${alert.severity} alert (${alert.metric}): ${alert.message}`})}">Ask AI about this alert</a></div>
           <div class="operation-actions alert-actions">
             ${alert.lifecycle === 'active' ? `<button data-ack="${alert.id}">Acknowledge</button>` : ''}
             ${!alert.read ? `<button data-read="${alert.id}">Mark read</button>` : ''}

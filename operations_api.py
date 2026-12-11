@@ -208,6 +208,8 @@ def make_operations_router(get_user):
             'last_seen_at': a.last_seen_at.isoformat(),
             'acknowledged_at': a.acknowledged_at.isoformat() if a.acknowledged_at else None,
             'resolved_at': a.resolved_at.isoformat() if a.resolved_at else None,
+            'ai_advice': a.ai_advice,
+            'ai_analyzed_at': a.ai_analyzed_at.isoformat() if a.ai_analyzed_at else None,
             'read': a.read_at is not None
         } for a in visible]}
 

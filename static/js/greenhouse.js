@@ -211,6 +211,21 @@ Agri.ready.then(async user => {
         readings.append(buildMetricCard(reading));
       }
     }
+      const existingAiLink = document.getElementById('plot-ask-ai');
+      if (existingAiLink) existingAiLink.remove();
+      const askAi = document.createElement('a');
+      askAi.id = 'plot-ask-ai';
+      askAi.className = 'primary action-link';
+      askAi.style.marginTop = '14px';
+      askAi.textContent = '✨ Hỏi AI về Plot này';
+      askAi.href = `/greenhouses/${id}/ai-assistant?` + new URLSearchParams({
+        scope: 'plot',
+        zone_id: zone.id,
+        plot_id: plot.id,
+        prompt: `Phân tích tình trạng hiện tại của ${zone.name} - ${plot.name} (trạng thái: ${state}) và đề xuất cách xử lý.`
+      }).toString();
+      readings.after(askAi);
+
     if (typeof dialog.showModal === 'function') dialog.showModal(); else dialog.setAttribute('open', '');
   }
 

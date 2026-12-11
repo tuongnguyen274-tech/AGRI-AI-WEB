@@ -1378,3 +1378,102 @@ button.floor-plot:hover {
 
 /* AGRI-NO-GLOBAL-BELL */
 #notification-bell, #global-unread-count { display: none !important; }
+
+/* v0.12.0 AI Assistant quick prompts, markdown & action buttons */
+.workspace-message p { margin: 4px 0; }
+.workspace-message ul { margin: 6px 0 6px 18px; padding: 0; }
+.workspace-message li { margin: 3px 0; }
+.quick-prompts { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.quick-prompt-btn {
+  border: 1px solid #c8dfb8;
+  background: #f3faec;
+  color: #2f5222;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.quick-prompt-btn:hover { background: #e3f4d1; }
+.assistant-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.assistant-action-btn {
+  border: 1px solid #6b9e32;
+  background: #a8ed38;
+  color: #234110;
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+/* v0.12.2 Plant Vision upload bar */
+.vision-upload-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 8px;
+  padding: 10px;
+  border: 1px dashed #b9d4a6;
+  border-radius: 12px;
+  background: #f6fbf1;
+}
+.vision-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.vision-file-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 240px;
+  min-width: 0;
+  cursor: pointer;
+  font-size: 13px;
+  color: #3a5729;
+}
+.vision-file-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 13px;
+  border-radius: 8px;
+  border: 1px solid #c5dcb4;
+  background: #ffffff;
+  color: #2f5222;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.vision-file-btn:hover { background: #eaf6dc; }
+.vision-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #5c7053;
+  font-size: 13px;
+}
+.vision-submit-btn {
+  padding: 9px 16px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+.alert-ai-advice {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f3faec;
+  border-left: 4px solid #5a9a32;
+  font-size: 13px;
+  color: #243b18;
+}
+.alert-ai-body {
+  margin-top: 4px;
+  line-height: 1.5;
+}
+.alert-ai-pending {
+  margin-top: 6px;
+  color: #6b7d62;
+  font-style: italic;
+}

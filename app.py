@@ -21,6 +21,8 @@ from operations_api import make_operations_router, Feedback, StateReport, Adapte
 from health_api import make_health_router
 from operations_service import apply_feedback
 from virtual_devices import VirtualActuator, VirtualAction, make_virtual_router
+from vision_api import VisionScan, make_vision_router
+from assistant_api import make_assistant_router
 
 SECRET_KEY = os.getenv('SECRET_KEY', '')
 if os.getenv('ENVIRONMENT') == 'production' and len(SECRET_KEY) < 32:
@@ -495,6 +497,8 @@ app.include_router(make_growth_router(current_user))
 app.include_router(make_operations_router(current_user))
 app.include_router(make_health_router(current_user))
 app.include_router(make_virtual_router(current_user))
+app.include_router(make_vision_router(current_user))
+app.include_router(make_assistant_router(current_user))
 
 @app.post('/api/device/command-feedback')
 def command_feedback(body:Feedback, request:Request, db:Session=Depends(db_session)):

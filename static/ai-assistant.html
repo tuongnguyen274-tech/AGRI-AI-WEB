@@ -1,1 +1,74 @@
-<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Farming Assistant | AGRI-AI</title><link rel="stylesheet" href="/styles.css?v=0.11.2"><script defer src="/js/common.js?v=20261207-bell-removed-3"></script><script defer src="/js/workspace.js?v=0.11.2"></script></head><body data-workspace="ai-assistant"><div id="site-header"></div><main class="container"><a id="overview-link" class="textbtn back" href="/greenhouses">← Greenhouses</a><div class="sectionhead"><div><div class="kicker">AGRI-AI · GREENHOUSE WORKSPACE</div><h2>AI Farming Assistant</h2><p class="muted" id="greenhouse-context">Loading greenhouse…</p></div><span class="badge" id="source-indicator">DEMO</span></div><nav class="analytics-nav" aria-label="Greenhouse sections"></nav><div id="page-error" role="alert"></div><section class="card analytics-filters"><select id="source-mode" hidden aria-label="Fixed greenhouse source"><option value="dummy">Simulator</option><option value="real">Real</option></select><label>View<select id="scope-type"><option value="greenhouse">Greenhouse average</option><option value="zone">Zone average</option><option value="plot">Individual plot</option></select></label><label id="zone-control" hidden>Zone<select id="zone-picker"></select></label><label id="plot-control" hidden>Plot<select id="plot-picker"></select></label><span class="date-note">Last 30 days · Vietnam time (UTC+7)</span></section><div class="workspace-disclaimer">Basic sensor-based suggestions (not an AI diagnosis).</div><section class="analytics-dual"><div class="card"><h3>Ask about your growing environment</h3><div id="chat-history" class="workspace-chat" aria-live="polite"></div><form id="chat-form" class="workspace-chat-form"><label for="chat-question">Question</label><textarea id="chat-question" rows="3" placeholder="How are my greenhouse conditions today?" required></textarea><button type="submit">Ask assistant</button></form></div><div class="card"><h3>About this assistant</h3><div id="assistant-context"></div><button id="chat-clear" type="button">Clear this chat</button></div></section></main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AI Farming Assistant | AGRI-AI</title>
+  <link rel="stylesheet" href="/styles.css?v=0.12.4-ai-merge">
+  <script defer src="/js/common.js?v=20261207-bell-removed-3"></script>
+  <script defer src="/js/workspace.js?v=0.12.4-ai-merge"></script>
+</head>
+<body data-workspace="ai-assistant">
+  <div id="site-header"></div>
+  <main class="container">
+    <a id="overview-link" class="textbtn back" href="/greenhouses">← Greenhouses</a>
+    <div class="sectionhead">
+      <div>
+        <div class="kicker">AGRI-AI · GREENHOUSE WORKSPACE</div>
+        <h2>AI Farming Assistant</h2>
+        <p class="muted" id="greenhouse-context">Loading greenhouse…</p>
+      </div>
+      <span class="badge" id="source-indicator">DEMO</span>
+    </div>
+    <nav class="analytics-nav" aria-label="Greenhouse sections"></nav>
+    <div id="page-error" role="alert"></div>
+
+    <section class="card analytics-filters">
+      <select id="source-mode" hidden aria-label="Fixed greenhouse source">
+        <option value="dummy">Simulator</option>
+        <option value="real">Real</option>
+      </select>
+      <label>View
+        <select id="scope-type">
+          <option value="greenhouse">Greenhouse average</option>
+          <option value="zone">Zone average</option>
+          <option value="plot">Individual plot</option>
+        </select>
+      </label>
+      <label id="zone-control" hidden>Zone<select id="zone-picker"></select></label>
+      <label id="plot-control" hidden>Plot<select id="plot-picker"></select></label>
+      <span class="date-note">Last 30 days · Vietnam time (UTC+7)</span>
+    </section>
+
+    <div class="workspace-disclaimer">
+      Trợ lý AI (Gemini) phân tích cảm biến, VPD, cảnh báo và nhật ký sinh trưởng. Mọi thao tác thiết bị đều cần bạn bấm xác nhận trước khi gửi lệnh.
+    </div>
+
+    <section class="analytics-dual">
+      <div class="card">
+        <h3>Hỏi trợ lý vận hành nhà kính</h3>
+        <div id="chat-history" class="workspace-chat" aria-live="polite"></div>
+
+        <div class="quick-prompts" aria-label="Câu hỏi gợi ý nhanh">
+          <button type="button" class="quick-prompt-btn" data-quick-prompt="Đánh giá tổng quan tình trạng nhà kính và VPD hôm nay.">📊 Tổng quan hôm nay</button>
+          <button type="button" class="quick-prompt-btn" data-quick-prompt="Giải thích các cảnh báo đang mở và hướng dẫn cách xử lý ưu tiên.">⚠️ Xử lý cảnh báo</button>
+          <button type="button" class="quick-prompt-btn" data-quick-prompt="Kiểm tra tiến độ sinh trưởng và sức khỏe của vụ trồng hiện tại.">🌱 Tiến độ sinh trưởng</button>
+          <button type="button" class="quick-prompt-btn" data-quick-prompt="Với dữ liệu hiện tại, tôi có cần điều chỉnh quạt, bơm hay dinh dưỡng không?">💧 Gợi ý tưới &amp; thiết bị</button>
+        </div>
+
+        <form id="chat-form" class="workspace-chat-form">
+          <label for="chat-question">Câu hỏi</label>
+          <textarea id="chat-question" rows="3" placeholder="Ví dụ: Nhiệt độ và VPD hôm nay có phù hợp cho xà lách không?" required></textarea>
+          <button type="submit" class="primary">Gửi câu hỏi</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h3>Ngữ cảnh cảm biến hiện tại</h3>
+        <div id="assistant-context"></div>
+        <button id="chat-clear" type="button" class="secondary" style="margin-top:12px">Xóa lịch sử chat</button>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

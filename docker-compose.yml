@@ -6,6 +6,11 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://agri:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/agri
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5vl:3b}
+      VISION_SERVICE_URL: ${VISION_SERVICE_URL:-http://vision:8001}
       ENVIRONMENT: development
     depends_on:
       db:

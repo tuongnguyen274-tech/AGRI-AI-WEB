@@ -102,6 +102,8 @@ class Alert(Base):
     acknowledged_by: Mapped[int | None] = mapped_column(ForeignKey('users.id'), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ai_advice: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_analyzed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class MqttSimulatorConfig(Base):

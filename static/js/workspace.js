@@ -200,52 +200,239 @@ Agri.ready.then(async function startWorkspace(user) {
     `).join('') || '<p>No measurements yet.</p>';
   }
 
+function formatAssistantMarkdown(text) {
+    // Escape HTML trước để chống XSS và tuân thủ CSP
+    const safe = escape(text);
+    const lines = safe.split('\n');
+    const html = [];
+    let inList = false;
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      const formatted = line.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      if (/^[-*•]\s+/.test(line)) {
+        if (!inList) {
+          html.push('<ul>');
+          inList = true;
+        }
+        html.push(`<li>${formatted.replace(/^[-*•]\s+/, '')}</li>`);
+      } else {
+        if (inList) {
+          html.push('</ul>');
+          inList = false;
+        }
+        if (formatted) html.push(`<p>${formatted}</p>`);
+      }
+    }
+    if (inList) html.push('</ul>');
+    return html.join('');
+  }
+
   function setupAssistantChat() {
     const messages = get('chat-history');
+    const form = get('chat-form');
+    const input = get('chat-question');
 
-    function addMessage(role, text) {
-      const paragraph = document.createElement('p');
-      paragraph.className = 'workspace-message ' +
-        (role === 'You' ? 'from-user' : 'from-assistant');
-      paragraph.textContent = `${role}: ${text}`;
-      messages.append(paragraph);
-      messages.scrollTop = messages.scrollHeight;
+    // Lưu lịch sử riêng theo từng tài khoản và từng nhà kính
+    const chatStorageKey = `agri-assistant-chat-${user.id}-${greenhouseId}`;
+    // Tự động xóa lịch sử nếu hệ thống/phiên làm việc tắt quá 4 giờ (đổi số 4 nếu muốn)
+    const CHAT_IDLE_TTL_MS = 4 * 60 * 60 * 1000;
+    let savedMessages = [];
+
+    function saveChatState() {
+      try {
+        localStorage.setItem(chatStorageKey, JSON.stringify({
+          updatedAt: Date.now(),
+          messages: savedMessages.slice(-20)
+        }));
+      } catch (e) {
+        console.warn('Không thể lưu lịch sử chat:', e);
+      }
     }
 
-    addMessage('Assistant',
-      'I can summarize current sensor readings and missing data. ' +
-      'I cannot diagnose disease or control equipment.');
+    function loadChatState() {
+      try {
+        const raw = localStorage.getItem(chatStorageKey);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.messages)) return [];
+        if (Date.now() - Number(parsed.updatedAt || 0) > CHAT_IDLE_TTL_MS) {
+          localStorage.removeItem(chatStorageKey);
+          return [];
+        }
+        return parsed.messages;
+      } catch {
+        localStorage.removeItem(chatStorageKey);
+        return [];
+      }
+    }
 
-    get('chat-form').onsubmit = event => {
-      event.preventDefault();
-      const question = get('chat-question').value.trim();
-      if (!question) return;
-      addMessage('You', question);
+    function buildApiHistory() {
+      return savedMessages.slice(-10).map(m => ({
+        role: m.role,
+        text: String(m.text || '').slice(0, 2000)
+      }));
+    }
 
-      const readings = availableReadings();
-      let answer;
-      if (!readings.length) {
-        answer = 'No measurements for the selected source and scope. ' +
-          'Check that your device is paired or generate dummy data.';
+    function addMessage(role, text, actions = []) {
+      const box = document.createElement('div');
+      box.className = 'workspace-message ' + (role === 'You' ? 'from-user' : 'from-assistant');
+
+      const body = document.createElement('div');
+      if (role === 'You') {
+        body.textContent = `Bạn: ${text}`;
       } else {
-        const summary = readings.map(([id, reading]) =>
-          `${metricLabel(id)}: ${measurementText(reading)}`
-        ).join('; ');
-        answer = `Available measurements: ${summary}. `;
-        answer += readings.some(([, reading]) => reading.status === 'critical')
-          ? 'Some measurements are outside demonstration reference ranges; check the detailed Plant Health page.'
-          : 'No measured parameter is currently flagged outside the demonstration reference ranges.';
-        answer += ' MQ135 remains unclassified without calibration.';
+        body.innerHTML = formatAssistantMarkdown(text);
+      }
+      box.append(body);
+
+      if (role !== 'You' && Array.isArray(actions) && actions.length) {
+        const actionWrap = document.createElement('div');
+        actionWrap.className = 'assistant-actions';
+
+        for (const item of actions) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'assistant-action-btn';
+          btn.textContent = `⚡ ${item.label} (${item.action})`;
+          if (item.reason) btn.title = item.reason;
+
+          btn.addEventListener('click', async () => {
+            const ok = window.confirm(`Xác nhận gửi lệnh "${item.action}" tới "${item.label}"?`);
+            if (!ok) return;
+            btn.disabled = true;
+            btn.textContent = 'Đang gửi lệnh...';
+            try {
+              if (item.target_type === 'virtual') {
+                await Agri.api(`/greenhouses/${greenhouseId}/virtual-devices/${item.virtual_kind}/actions`, {
+                  method: 'POST',
+                  body: JSON.stringify({ action: item.action })
+                });
+                btn.textContent = `✓ Đã cập nhật giả lập: ${item.action}`;
+              } else {
+                const res = await Agri.api(`/greenhouses/${greenhouseId}/actuators/${item.actuator_id}/commands`, {
+                  method: 'POST',
+                  body: JSON.stringify({ action: item.action })
+                });
+                btn.textContent = `✓ Đã xếp hàng lệnh (${res.status})`;
+              }
+            } catch (err) {
+              btn.disabled = false;
+              btn.textContent = `✗ Lỗi: ${err.message}`;
+            }
+          });
+          actionWrap.append(btn);
+        }
+        box.append(actionWrap);
       }
 
-      addMessage('Assistant', answer);
-      get('chat-question').value = '';
+      messages.append(box);
+      messages.scrollTop = messages.scrollHeight;
+      return box;
+    }
+
+    async function sendQuestion(question) {
+      const clean = question.trim();
+      if (!clean) return;
+      const submitBtn = form.querySelector('button[type="submit"]');
+      const historyBeforeSend = buildApiHistory();
+
+      addMessage('You', clean);
+      savedMessages.push({ role: 'user', text: clean });
+      saveChatState();
+
+      input.value = '';
+      submitBtn.disabled = true;
+      const loadingBox = addMessage('Assistant', 'Đang phân tích dữ liệu nhà kính...');
+
+      try {
+        const result = await Agri.api(`/greenhouses/${greenhouseId}/assistant/chat`, {
+          method: 'POST',
+          body: JSON.stringify({
+            question: clean,
+            scope: scope.value,
+            zone_id: zone.value || '',
+            plot_id: plot.value || '',
+            history: historyBeforeSend
+          })
+        });
+        loadingBox.remove();
+        const actions = result.suggested_actions || [];
+        addMessage('Assistant', result.answer, actions);
+        savedMessages.push({ role: 'model', text: result.answer, actions });
+        saveChatState();
+      } catch (error) {
+        loadingBox.textContent = `Assistant (Lỗi): ${error.message}`;
+      } finally {
+        submitBtn.disabled = false;
+        messages.scrollTop = messages.scrollHeight;
+      }
+    }
+
+    // Khôi phục lịch sử chat cũ nếu chưa quá thời gian tắt hệ thống
+    savedMessages = loadChatState();
+    if (savedMessages.length > 0) {
+      for (const item of savedMessages) {
+        addMessage(item.role === 'user' ? 'You' : 'Assistant', item.text, item.actions || []);
+      }
+      saveChatState(); // Làm mới mốc thời gian hoạt động
+    } else {
+      addMessage('Assistant',
+        'Xin chào! Tôi là **AGRI-AI Assistant**. Bạn có thể chọn câu hỏi gợi ý bên dưới hoặc hỏi trực tiếp về cảm biến, VPD, cảnh báo và điều khiển thiết bị.');
+    }
+
+    // Cập nhật mốc thời gian khi người dùng rời trang/tắt tab để bắt đầu tính thời gian nghỉ
+    window.addEventListener('pagehide', () => {
+      if (savedMessages.length > 0) saveChatState();
+    });
+
+    form.onsubmit = event => {
+      event.preventDefault();
+      sendQuestion(input.value);
     };
 
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        form.requestSubmit();
+      }
+    });
+
+    for (const btn of document.querySelectorAll('[data-quick-prompt]')) {
+      btn.addEventListener('click', () => sendQuestion(btn.dataset.quickPrompt));
+    }
+
     get('chat-clear').onclick = () => {
+      savedMessages = [];
+      localStorage.removeItem(chatStorageKey);
       messages.replaceChildren();
-      addMessage('Assistant', 'Conversation cleared in this browser.');
+      addMessage('Assistant', 'Đã xóa lịch sử trò chuyện.');
     };
+
+    // Nhận ngữ cảnh khi bấm "✨ Hỏi AI" từ trang Alerts hoặc Popup Plot
+    const params = new URLSearchParams(window.location.search);
+    const paramScope = params.get('scope');
+    const paramZone = params.get('zone_id');
+    const paramPlot = params.get('plot_id');
+    const paramPrompt = params.get('prompt');
+
+    if (paramScope && ['greenhouse', 'zone', 'plot'].includes(paramScope)) {
+      scope.value = paramScope;
+      if (paramZone && [...zone.options].some(o => o.value === paramZone)) {
+        zone.value = paramZone;
+      }
+      updatePlotOptions();
+      if (paramPlot && [...plot.options].some(o => o.value === paramPlot)) {
+        plot.value = paramPlot;
+      }
+      refresh();
+    }
+    if (paramPrompt) {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('prompt');
+      window.history.replaceState(null, '', cleanUrl);
+      sendQuestion(paramPrompt);
+    }
   }
 
   // -------------------------------------------------------------------

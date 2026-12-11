@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Monitoring | AGRI-AI</title>
-  <link rel="stylesheet" href="/styles.css?v=0.11.6">
+  <link rel="stylesheet" href="/styles.css?v=0.12.4-ai-merge">
   <script defer src="/js/common.js?v=20261207-bell-removed-3"></script>
-  <script defer src="/js/health_ui.js?v=0.11.6"></script>
+  <script defer src="/js/health_ui.js?v=0.12.4-ai-merge"></script>
   <script defer src="/js/analytics.js?v=0.11.3"></script>
   <script defer src="/js/monitoring.js?v=0.11.3"></script>
 </head>
@@ -25,7 +25,7 @@
       <button type="button" data-monitor-tab="charts">Sensor charts</button>
     </nav>
     <div id="monitor-health" data-monitor-panel="health">
-<p class="muted">Environmental condition monitoring only. Camera/disease model is not connected; no image diagnosis is available.</p>
+<p class="muted">Environmental monitoring with optional YOLOv8 image analysis. Vision requires the separate model service.</p>
 <p id="health-error" role="alert"></p>
 <section class="card"><h3 id="overall-status">Loading environmental status…</h3>
       <h4>Sensor conditions</h4>
@@ -40,6 +40,13 @@
       <div id="plant-vision-panel">
         <p class="muted">Camera health detection and leaf analysis will appear here when a camera is connected.</p>
       </div>
+      <form id="vision-upload-form" class="vision-upload-bar">
+        <input id="vision-file" class="vision-file-input" type="file" accept="image/jpeg,image/png,image/webp" required>
+        <label for="vision-file" class="vision-file-picker"><span class="vision-file-btn">Select leaf image</span><span id="vision-file-name" class="vision-file-name">No file selected</span></label>
+        <button id="vision-submit" type="submit" class="primary vision-submit-btn">Analyze image</button>
+      </form>
+      <p id="vision-status" class="muted" role="status"></p>
+      <div id="vision-result"></div>
     </section>
 </div>
     <div id="monitor-charts" data-monitor-panel="charts">

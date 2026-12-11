@@ -82,6 +82,7 @@ def update_alert(
 
     # The problem is still present: update the same alert.
     if alert is not None:
+        previous_severity = alert.severity
         alert.last_seen_at = now
         alert.recovery_streak = 0
         alert.occurrences += 1
@@ -89,6 +90,10 @@ def update_alert(
         alert.threshold = threshold
         alert.message = message
         alert.severity = severity
+        if previous_severity != 'critical' and severity == 'critical':
+            db.flush()
+            from proactive_ai_service import trigger_proactive_alert_analysis
+            trigger_proactive_alert_analysis(alert.id)
         return alert
 
     # This is a new problem, or a new occurrence after an old one resolved.
@@ -108,6 +113,9 @@ def update_alert(
         last_seen_at=now,
     )
     db.add(alert)
+    db.flush()
+    from proactive_ai_service import trigger_proactive_alert_analysis
+    trigger_proactive_alert_analysis(alert.id)
     return alert
 
 
