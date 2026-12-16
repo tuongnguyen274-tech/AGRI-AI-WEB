@@ -6,7 +6,7 @@
   <title>Monitoring | AGRI-AI</title>
   <link rel="stylesheet" href="/styles.css?v=0.12.4-ai-merge">
   <script defer src="/js/common.js?v=20261207-bell-removed-3"></script>
-  <script defer src="/js/health_ui.js?v=0.12.4-ai-merge"></script>
+  <script defer src="/js/health_ui.js?v=0.12.7-camera-location"></script>
   <script defer src="/js/analytics.js?v=0.11.3"></script>
   <script defer src="/js/monitoring.js?v=0.11.3"></script>
 </head>
@@ -39,6 +39,47 @@
       <h3>Plant vision</h3>
       <div id="plant-vision-panel">
         <p class="muted">Camera health detection and leaf analysis will appear here when a camera is connected.</p>
+      </div>
+      <div id="vision-location" style="margin:12px 0;padding:12px;border:1px solid #d9e7d0;border-radius:10px">
+        <h4>Camera image location</h4>
+        <p class="muted">Choose where this photo was taken. This is independent of Plant Health filters. Leave both as Unassigned if the location is unknown. Selection is used for uploaded photos, phone/laptop camera, and ESP32-CAM snapshots. Save camera configuration for automatic ESP32-CAM capture.</p>
+        <div class="compact-filters" style="gap:8px;align-items:end">
+          <label>Zone<select id="vision-zone"><option value="">Unassigned — no zone</option></select></label>
+          <label>Plot<select id="vision-plot" disabled><option value="">Unassigned — no plot</option></select></label>
+        </div>
+        <p id="vision-location-status" class="muted" role="status" aria-live="polite">No location assigned.</p>
+      </div>
+      <div id="esp32cam-card" style="margin:12px 0;padding:12px;border:1px solid #d9e7d0;border-radius:10px">
+        <h4>ESP32-CAM (optional)</h4>
+        <p class="muted">Leave IP blank until your teammate gives it to you. Camera and PC must share a reachable LAN. Live preview updates JPEG frames when opened.</p>
+        <div class="compact-filters" style="gap:8px;align-items:end">
+          <label>Camera IPv4<input id="cam-ip" type="text" placeholder="e.g. 192.168.1.50" inputmode="decimal"></label>
+          <label>Capture port<input id="cam-capture-port" type="number" min="1" max="65535" value="80" style="width:80px"></label>
+          <label>Stream port<input id="cam-stream-port" type="number" min="1" max="65535" value="81" style="width:80px"></label>
+          <label>Auto every (seconds)<input id="cam-interval" type="number" min="60" max="86400" value="300" style="width:110px"></label>
+          <label><input id="cam-auto" type="checkbox"> Automatic capture</label>
+          <button id="cam-save" type="button">Save camera</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+          <button id="cam-preview" type="button">Show live preview</button>
+          <button id="cam-analyze" type="button">Capture & analyze with YOLO</button>
+          <button id="cam-hide" type="button">Stop preview</button>
+        </div>
+        <p class="muted" id="cam-status" role="status"></p>
+        <img id="cam-image" hidden alt="Current ESP32-CAM frame" style="max-width:100%;max-height:360px;object-fit:contain;border-radius:8px">
+      </div>
+      <div id="browser-camera-card" style="margin:12px 0;padding:12px;border:1px solid #d9e7d0;border-radius:10px">
+        <h4>Phone or laptop camera</h4>
+        <p class="muted">Use the camera on the device currently viewing this page. On a phone, open AGRI-AI through your Cloudflare HTTPS link. Permission is required; no live video is sent to the server.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+          <button id="browser-camera-start" type="button">Open this device's camera</button>
+          <button id="browser-camera-flip" type="button" disabled>Switch front/back</button>
+          <button id="browser-camera-snap" type="button" disabled>Take photo &amp; analyze with YOLO</button>
+          <button id="browser-camera-stop" type="button" disabled>Stop camera</button>
+        </div>
+        <video id="browser-camera-video" autoplay muted playsinline hidden style="display:block;max-width:100%;max-height:360px;object-fit:contain;border-radius:8px;background:#182b19"></video>
+        <p id="browser-camera-status" class="muted" role="status" aria-live="polite">Camera is off.</p>
+        <p class="muted">Alternatively, select an image from your phone camera/gallery using the image upload below. Local webcam also works at http://localhost:8000.</p>
       </div>
       <form id="vision-upload-form" class="vision-upload-bar">
         <input id="vision-file" class="vision-file-input" type="file" accept="image/jpeg,image/png,image/webp" required>

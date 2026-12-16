@@ -59,8 +59,8 @@ Agri.ready.then(async function startWorkspace(user) {
     return new URLSearchParams({
       mode: sourceMode.value,
       scope: scope.value,
-      zone_id: zone.value || '',
-      plot_id: plot.value || '',
+      zone_id: scope.value === 'greenhouse' ? '' : (zone.value || ''),
+      plot_id: scope.value === 'plot' ? (plot.value || '') : '',
       days: '30'
     });
   }
@@ -351,8 +351,8 @@ function formatAssistantMarkdown(text) {
           body: JSON.stringify({
             question: clean,
             scope: scope.value,
-            zone_id: zone.value || '',
-            plot_id: plot.value || '',
+            zone_id: scope.value === 'greenhouse' ? '' : (zone.value || ''),
+            plot_id: scope.value === 'plot' ? (plot.value || '') : '',
             history: historyBeforeSend
           })
         });

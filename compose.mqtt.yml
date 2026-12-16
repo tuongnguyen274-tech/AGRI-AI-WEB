@@ -3,7 +3,7 @@ services:
   mqtt:
     image: eclipse-mosquitto:2
     ports:
-      - "192.168.1.167:1883:1883"
+      - "192.168.1.215:1883:1883"
     volumes:
       - ./mqtt/config:/mosquitto/config:ro
       - mqttdata:/mosquitto/data
