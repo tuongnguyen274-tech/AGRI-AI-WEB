@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from database import Greenhouse
 from gateway import MonitoringProfile
 from operations import Alert
-from sim_models import SensorRegistry
+from sim_models import PlotThresholdOverride, SensorRegistry
 
 _client_cache: dict[str, Any] = {}
 
@@ -146,12 +146,17 @@ def apply_llm_thresholds(
     gh: Greenhouse,
     updates: list[ThresholdUpdate],
     source: str = 'llm',
+    zone_id: str = '',
+    plot_id: str = '',
 ) -> list[dict]:
-    """Validate threshold updates via Hard Safety Bounds, persist to DB, and log to alerts_v11."""
+    """Validate threshold updates via Hard Safety Bounds, persist per-plot (or greenhouse-wide), and log to alerts_v11."""
     if not updates:
         return []
 
     mode = 'dummy' if gh.is_simulator else 'real'
+    z_clean = (zone_id or '').strip()
+    p_clean = (plot_id or '').strip()
+    is_plot_scoped = bool(z_clean and p_clean)
     now = datetime.now(timezone.utc)
     applied: list[dict] = []
 
@@ -161,13 +166,6 @@ def apply_llm_thresholds(
             continue
         safe_min, safe_max = clamped
 
-        profile = db.scalar(
-            select(MonitoringProfile).where(
-                MonitoringProfile.greenhouse_id == gh.id,
-                MonitoringProfile.mode == mode,
-                MonitoringProfile.metric == item.metric,
-            )
-        )
         span = safe_max - safe_min
         margin = round(max(span * 0.25, 0.5), 2)
         bounds = HARD_SAFETY_BOUNDS.get(item.metric)
@@ -177,44 +175,97 @@ def apply_llm_thresholds(
             crit_min = max(bounds[0], crit_min)
             crit_max = min(bounds[1], crit_max)
 
-        if profile is None:
-            profile = MonitoringProfile(
-                greenhouse_id=gh.id,
-                mode=mode,
-                metric=item.metric,
-                warning_min=safe_min,
-                warning_max=safe_max,
-                critical_min=crit_min,
-                critical_max=crit_max,
-            )
-            db.add(profile)
-        else:
-            profile.warning_min = safe_min
-            profile.warning_max = safe_max
-            profile.critical_min = crit_min
-            profile.critical_max = crit_max
-
-        reg = db.scalar(
-            select(SensorRegistry).where(
-                SensorRegistry.greenhouse_id == gh.id,
-                SensorRegistry.metric_key == item.metric,
-            )
-        )
-        if reg is not None:
-            reg.min_threshold = safe_min
-            reg.max_threshold = safe_max
-
         reason_txt = item.reason.strip() or 'AI tự động tối ưu theo giai đoạn sinh trưởng'
-        fp = f'ai-threshold:{gh.id}:{item.metric}'
+
+        if is_plot_scoped:
+            ovr = db.scalar(
+                select(PlotThresholdOverride).where(
+                    PlotThresholdOverride.greenhouse_id == gh.id,
+                    PlotThresholdOverride.zone_id == z_clean,
+                    PlotThresholdOverride.plot_id == p_clean,
+                    PlotThresholdOverride.metric == item.metric,
+                )
+            )
+            if ovr is None:
+                ovr = PlotThresholdOverride(
+                    greenhouse_id=gh.id,
+                    zone_id=z_clean,
+                    plot_id=p_clean,
+                    metric=item.metric,
+                    warning_min=safe_min,
+                    warning_max=safe_max,
+                    critical_min=crit_min,
+                    critical_max=crit_max,
+                    source=source[:20],
+                    reason=reason_txt[:300],
+                )
+                db.add(ovr)
+            else:
+                ovr.warning_min = safe_min
+                ovr.warning_max = safe_max
+                ovr.critical_min = crit_min
+                ovr.critical_max = crit_max
+                ovr.source = source[:20]
+                ovr.reason = reason_txt[:300]
+
+            reg = db.scalar(
+                select(SensorRegistry).where(
+                    SensorRegistry.greenhouse_id == gh.id,
+                    SensorRegistry.zone_id == z_clean,
+                    SensorRegistry.plot_id == p_clean,
+                    SensorRegistry.metric_key == item.metric,
+                )
+            )
+            if reg is not None:
+                reg.min_threshold = safe_min
+                reg.max_threshold = safe_max
+        else:
+            profile = db.scalar(
+                select(MonitoringProfile).where(
+                    MonitoringProfile.greenhouse_id == gh.id,
+                    MonitoringProfile.mode == mode,
+                    MonitoringProfile.metric == item.metric,
+                )
+            )
+            if profile is None:
+                profile = MonitoringProfile(
+                    greenhouse_id=gh.id,
+                    mode=mode,
+                    metric=item.metric,
+                    warning_min=safe_min,
+                    warning_max=safe_max,
+                    critical_min=crit_min,
+                    critical_max=crit_max,
+                )
+                db.add(profile)
+            else:
+                profile.warning_min = safe_min
+                profile.warning_max = safe_max
+                profile.critical_min = crit_min
+                profile.critical_max = crit_max
+
+            for reg in db.scalars(
+                select(SensorRegistry).where(
+                    SensorRegistry.greenhouse_id == gh.id,
+                    SensorRegistry.metric_key == item.metric,
+                )
+            ).all():
+                reg.min_threshold = safe_min
+                reg.max_threshold = safe_max
+
+        loc_tag = f' [{z_clean}/{p_clean}]' if is_plot_scoped else ''
+        fp = f'ai-threshold:{gh.id}:{z_clean}:{p_clean}:{item.metric}'
         db.add(
             Alert(
                 greenhouse_id=gh.id,
+                zone_id=z_clean or None,
+                plot_id=p_clean or None,
                 metric=item.metric,
                 fingerprint=fp,
                 severity='info',
                 value=safe_min,
                 threshold=safe_max,
-                message=f'[AI Threshold] {item.metric}: {safe_min}–{safe_max} ({reason_txt})'[:500],
+                message=f'[AI Threshold{loc_tag}] {item.metric}: {safe_min}–{safe_max} ({reason_txt})'[:500],
                 source=source[:12],
                 lifecycle='resolved',
                 first_seen_at=now,
@@ -227,6 +278,8 @@ def apply_llm_thresholds(
             'metric': item.metric,
             'min': safe_min,
             'max': safe_max,
+            'zone_id': z_clean,
+            'plot_id': p_clean,
             'reason': reason_txt,
         })
 

@@ -1,5 +1,7 @@
 # 🌱 AGRI-AI — Tài liệu Kiến trúc & Cách hoạt động 3 Tính năng AI Cốt lõi
 
+> 🧪 **Muốn bắt tay vào bấm test ngay từng bước?** Mở file hướng dẫn thực hành chi tiết tại [README_HUONG_DAN_TEST.md](README_HUONG_DAN_TEST.md).
+
 Tài liệu này giải thích toàn bộ **nguyên lý hoạt động, kiến trúc dữ liệu, bản đồ mã nguồn (Người 1 · Người 2 · Người 3)** và **kịch bản chạy Demo bảo vệ đồ án** cho 3 tính năng nâng cấp của hệ thống **AGRI-AI**.
 
 ---

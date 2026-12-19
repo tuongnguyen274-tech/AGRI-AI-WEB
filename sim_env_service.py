@@ -1,19 +1,30 @@
-"""Lightweight virtual greenhouse physics simulator (Người 1 - sim_env_service.py).
+"""Zone/Plot-scoped environment reader & virtual physics simulator (`sim_env_service.py`).
 
-Models how virtual sensors drift naturally over time and respond when virtual
-actuators (fan, pump, light, roof) are switched ON/OFF, plus fault injection
-for 15-second live defense demos.
+- Simulator Greenhouse (`gh.is_simulator == True`):
+  Operates strictly on the selected `(zone_id, plot_id)` from `DummyLayout`,
+  reading/writing `GatewayReading` and `DynamicSensorReading` for that exact plot.
+- Real Greenhouse (`gh.is_simulator == False`):
+  Operates strictly on `(zone_id, plot_id)` reported by hardware nodes (`Zone` & `Plot`),
+  reading real `PlotMeasurement` / `SensorQualityEvent` & `DynamicSensorReading`
+  without fabricating fake hardware telemetry.
 """
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Lock
+from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from database import Greenhouse
-from dummy_database import DummyLayout, GatewayReading
-from gateway import MonitoringProfile, profile_for
-from sim_models import DynamicSensorReading, SensorRegistry
+from database import Greenhouse, Plot, PlotMeasurement, SensorQualityEvent, Zone
+from dummy_database import DummyLayout, GatewayReading, build_dummy_zones
+from gateway import profile_for
+from sim_models import (
+    DynamicSensorReading,
+    PlotActuatorState,
+    SensorRegistry,
+    effective_profile,
+    load_plot_overrides,
+)
 from virtual_devices import DEVICES as VIRTUAL_DEVICE_KINDS, VirtualActuator
 
 
@@ -139,7 +150,7 @@ class EnvDailyAccumulator:
 
 
 @dataclass
-class GreenhouseEnvRuntime:
+class PlotEnvRuntime:
     values: dict[str, float] = field(default_factory=dict)
     accumulator: EnvDailyAccumulator = field(default_factory=EnvDailyAccumulator)
     last_fault: str | None = None
@@ -147,11 +158,121 @@ class GreenhouseEnvRuntime:
 
 
 _env_lock = Lock()
-_runtimes: dict[int, GreenhouseEnvRuntime] = {}
+# Keyed by (greenhouse_id, zone_id, plot_id)
+_runtimes: dict[tuple[int, str, str], PlotEnvRuntime] = {}
+
+
+def resolve_zone_plot(
+    db: Session,
+    gh: Greenhouse,
+    zone_id: str | None = None,
+    plot_id: str | None = None,
+    require_explicit: bool = False,
+) -> tuple[str, str, str]:
+    """Validate & resolve `(zone_id, plot_id, plot_crop)` for Simulator or Real greenhouse."""
+    z_in = (zone_id or '').strip()
+    p_in = (plot_id or '').strip()
+
+    if gh.is_simulator:
+        layout = db.scalar(select(DummyLayout).where(DummyLayout.greenhouse_id == gh.id))
+        if layout is None or not layout.zones:
+            layout = DummyLayout(greenhouse_id=gh.id, zones=build_dummy_zones())
+            db.add(layout)
+            db.flush()
+
+        zones = layout.zones or []
+        if not z_in or not p_in:
+            if require_explicit:
+                raise HTTPException(
+                    422,
+                    'Trên nhà kính Simulator, vui lòng chọn rõ cả Zone và Plot trước khi thao tác.',
+                )
+            first_z = zones[0]
+            first_p = (first_z.get('plots') or [{}])[0]
+            z_in = str(first_z.get('id', 'zone-1'))
+            p_in = str(first_p.get('id', 'plot-1'))
+
+        matched_z = next((z for z in zones if str(z.get('id')) == z_in), None)
+        if matched_z is None:
+            raise HTTPException(422, f'Zone "{z_in}" không tồn tại trong nhà kính Simulator này.')
+        matched_p = next((p for p in (matched_z.get('plots') or []) if str(p.get('id')) == p_in), None)
+        if matched_p is None:
+            raise HTTPException(422, f'Plot "{p_in}" không thuộc Zone "{z_in}".')
+
+        p_name = str(matched_p.get('name', ''))
+        plot_crop = p_name.split('·', 1)[1].strip() if '·' in p_name else (gh.crop or 'lettuce')
+        return z_in, p_in, plot_crop
+
+    # Real greenhouse: zones & plots come strictly from hardware node telemetry/ingest
+    zones_db = db.scalars(
+        select(Zone)
+        .where(Zone.greenhouse_id == gh.id)
+        .order_by(Zone.display_order, Zone.id)
+    ).all()
+    if not zones_db:
+        raise HTTPException(
+            409,
+            'Nhà kính thực tế chưa nhận được dữ liệu Zone/Plot nào từ Node phần cứng gửi về.',
+        )
+
+    if not z_in or not p_in:
+        # Pick the first hardware-reported zone & plot
+        for z_row in zones_db:
+            first_plot = db.scalar(
+                select(Plot)
+                .where(Plot.zone_id == z_row.id)
+                .order_by(Plot.display_order, Plot.id)
+                .limit(1)
+            )
+            if first_plot is not None:
+                return z_row.external_id, first_plot.external_id, gh.crop or 'lettuce'
+        raise HTTPException(
+            409,
+            'Node phần cứng chưa khai báo Plot nào trong nhà kính này.',
+        )
+
+    z_row = next((z for z in zones_db if z.external_id == z_in), None)
+    if z_row is None:
+        raise HTTPException(422, f'Zone "{z_in}" chưa được Node thực tế gửi về.')
+    p_row = db.scalar(
+        select(Plot).where(Plot.zone_id == z_row.id, Plot.external_id == p_in)
+    )
+    if p_row is None:
+        raise HTTPException(422, f'Plot "{p_in}" trong Zone "{z_in}" chưa được Node thực tế gửi về.')
+    return z_row.external_id, p_row.external_id, gh.crop or 'lettuce'
+
+
+def ensure_plot_actuators(
+    db: Session, greenhouse_id: int, zone_id: str, plot_id: str
+) -> dict[str, PlotActuatorState]:
+    """Ensure independent virtual actuator states exist per `(greenhouse_id, zone_id, plot_id)`."""
+    rows = db.scalars(
+        select(PlotActuatorState).where(
+            PlotActuatorState.greenhouse_id == greenhouse_id,
+            PlotActuatorState.zone_id == zone_id,
+            PlotActuatorState.plot_id == plot_id,
+        )
+    ).all()
+    by_kind = {r.kind: r for r in rows}
+    added = False
+    for kind in VIRTUAL_DEVICE_KINDS:
+        if kind not in by_kind:
+            act = PlotActuatorState(
+                greenhouse_id=greenhouse_id,
+                zone_id=zone_id,
+                plot_id=plot_id,
+                kind=kind,
+                state='CLOSE' if kind == 'roof' else 'OFF',
+            )
+            db.add(act)
+            by_kind[kind] = act
+            added = True
+    if added:
+        db.flush()
+    return by_kind
 
 
 def ensure_virtual_actuators(db: Session, greenhouse_id: int) -> dict[str, VirtualActuator]:
-    """Ensure fan, pump, light, roof exist for the greenhouse and return them by kind."""
     rows = db.scalars(
         select(VirtualActuator).where(VirtualActuator.greenhouse_id == greenhouse_id)
     ).all()
@@ -172,10 +293,69 @@ def ensure_virtual_actuators(db: Session, greenhouse_id: int) -> dict[str, Virtu
     return by_kind
 
 
-def get_or_init_env(db: Session, gh: Greenhouse) -> GreenhouseEnvRuntime:
-    """Load or initialize current virtual sensor values for a greenhouse."""
+def read_real_plot_values(
+    db: Session, gh: Greenhouse, zone_id: str, plot_id: str
+) -> dict[str, float]:
+    """Read actual latest measurements sent by hardware node for `(zone_id, plot_id)`."""
+    values: dict[str, float] = {}
+    z_row = db.scalar(
+        select(Zone).where(Zone.greenhouse_id == gh.id, Zone.external_id == zone_id)
+    )
+    p_row = (
+        db.scalar(select(Plot).where(Plot.zone_id == z_row.id, Plot.external_id == plot_id))
+        if z_row
+        else None
+    )
+    if p_row is not None:
+        rows = db.scalars(
+            select(PlotMeasurement)
+            .where(PlotMeasurement.plot_id == p_row.id, PlotMeasurement.quality == 'OK')
+            .order_by(PlotMeasurement.recorded_at.desc(), PlotMeasurement.id.desc())
+            .limit(200)
+        ).all()
+        for r in rows:
+            if r.metric not in values and r.value is not None:
+                values[r.metric] = round(float(r.value), 2)
+
+    # Also include dynamic sensors attached to this exact (zone_id, plot_id)
+    regs = db.scalars(
+        select(SensorRegistry).where(
+            SensorRegistry.greenhouse_id == gh.id,
+            SensorRegistry.zone_id == zone_id,
+            SensorRegistry.plot_id == plot_id,
+        )
+    ).all()
+    for reg in regs:
+        if reg.metric_key in values:
+            continue
+        latest_dyn = db.scalar(
+            select(DynamicSensorReading)
+            .where(
+                DynamicSensorReading.greenhouse_id == gh.id,
+                DynamicSensorReading.zone_id == zone_id,
+                DynamicSensorReading.plot_id == plot_id,
+                DynamicSensorReading.metric_key == reg.metric_key,
+            )
+            .order_by(DynamicSensorReading.recorded_at.desc(), DynamicSensorReading.id.desc())
+            .limit(1)
+        )
+        if latest_dyn is not None:
+            values[reg.metric_key] = round(float(latest_dyn.value), 2)
+    return values
+
+
+def get_or_init_env(
+    db: Session, gh: Greenhouse, zone_id: str, plot_id: str
+) -> PlotEnvRuntime:
+    """Load or initialize sensor runtime strictly for `(gh.id, zone_id, plot_id)`."""
+    if not gh.is_simulator:
+        # On real greenhouses, always reflect live hardware DB measurements for that plot!
+        real_vals = read_real_plot_values(db, gh, zone_id, plot_id)
+        return PlotEnvRuntime(values=real_vals)
+
+    rt_key = (gh.id, zone_id, plot_id)
     with _env_lock:
-        rt = _runtimes.get(gh.id)
+        rt = _runtimes.get(rt_key)
         if rt is not None:
             return rt
 
@@ -183,12 +363,29 @@ def get_or_init_env(db: Session, gh: Greenhouse) -> GreenhouseEnvRuntime:
             k: meta['default_val'] for k, meta in CORE_SENSOR_META.items()
         }
 
-        # Hydrate from latest GatewayReading if available
+        # 1. Seed from DummyLayout fixture defaults of THAT exact plot first
+        layout = db.scalar(select(DummyLayout).where(DummyLayout.greenhouse_id == gh.id))
+        if layout and layout.zones:
+            z_obj = next((z for z in layout.zones if str(z.get('id')) == zone_id), None)
+            p_obj = (
+                next((p for p in (z_obj.get('plots') or []) if str(p.get('id')) == plot_id), None)
+                if z_obj
+                else None
+            )
+            if p_obj:
+                for m in p_obj.get('metrics') or []:
+                    m_key = m.get('metric')
+                    if m_key in CORE_SENSOR_META and m.get('value') is not None:
+                        initial[m_key] = round(float(m['value']), 2)
+
+        # 2. Override with latest GatewayReading of THAT exact (zone_id, plot_id)
         for metric in CORE_SENSOR_META:
             latest_gw = db.scalar(
                 select(GatewayReading)
                 .where(
                     GatewayReading.greenhouse_id == gh.id,
+                    GatewayReading.zone_id == zone_id,
+                    GatewayReading.plot_id == plot_id,
                     GatewayReading.metric == metric,
                 )
                 .order_by(GatewayReading.recorded_at.desc(), GatewayReading.id.desc())
@@ -197,15 +394,21 @@ def get_or_init_env(db: Session, gh: Greenhouse) -> GreenhouseEnvRuntime:
             if latest_gw is not None and latest_gw.value is not None:
                 initial[metric] = round(float(latest_gw.value), 2)
 
-        # Hydrate dynamic sensors from SensorRegistry + DynamicSensorReading
+        # 3. Hydrate dynamic sensors registered ONLY to THAT (zone_id, plot_id)
         regs = db.scalars(
-            select(SensorRegistry).where(SensorRegistry.greenhouse_id == gh.id)
+            select(SensorRegistry).where(
+                SensorRegistry.greenhouse_id == gh.id,
+                SensorRegistry.zone_id == zone_id,
+                SensorRegistry.plot_id == plot_id,
+            )
         ).all()
         for reg in regs:
             latest_dyn = db.scalar(
                 select(DynamicSensorReading)
                 .where(
                     DynamicSensorReading.greenhouse_id == gh.id,
+                    DynamicSensorReading.zone_id == zone_id,
+                    DynamicSensorReading.plot_id == plot_id,
                     DynamicSensorReading.metric_key == reg.metric_key,
                 )
                 .order_by(DynamicSensorReading.recorded_at.desc(), DynamicSensorReading.id.desc())
@@ -214,26 +417,46 @@ def get_or_init_env(db: Session, gh: Greenhouse) -> GreenhouseEnvRuntime:
             if latest_dyn is not None:
                 initial[reg.metric_key] = round(float(latest_dyn.value), 2)
 
-        rt = GreenhouseEnvRuntime(values=initial)
-        _runtimes[gh.id] = rt
+        rt = PlotEnvRuntime(values=initial)
+        _runtimes[rt_key] = rt
         return rt
 
 
-def update_env_metric(db: Session, gh: Greenhouse, metric_key: str, value: float) -> None:
-    rt = get_or_init_env(db, gh)
+def update_env_metric(
+    db: Session, gh: Greenhouse, zone_id: str, plot_id: str, metric_key: str, value: float
+) -> None:
+    if not gh.is_simulator:
+        return
+    rt = get_or_init_env(db, gh, zone_id, plot_id)
     with _env_lock:
         rt.values[metric_key] = round(float(value), 2)
         rt.updated_at = datetime.now(timezone.utc)
+    # Also persist to GatewayReading for simulator plot popup & analytics
+    db.add(
+        GatewayReading(
+            greenhouse_id=gh.id,
+            zone_id=zone_id,
+            plot_id=plot_id,
+            metric=metric_key,
+            value=round(float(value), 2),
+            recorded_at=datetime.now(timezone.utc),
+        )
+    )
 
 
-def _persist_env_snapshot(db: Session, gh: Greenhouse, values: dict[str, float]) -> None:
-    """Persist simulated readings into DynamicSensorReading and (for simulators) GatewayReading."""
+def _persist_env_snapshot(
+    db: Session, gh: Greenhouse, zone_id: str, plot_id: str, values: dict[str, float]
+) -> None:
+    if not gh.is_simulator:
+        return
     now = datetime.now(timezone.utc)
-
-    # Save dynamic sensor readings for registered dynamic sensors
     reg_keys = set(
         db.scalars(
-            select(SensorRegistry.metric_key).where(SensorRegistry.greenhouse_id == gh.id)
+            select(SensorRegistry.metric_key).where(
+                SensorRegistry.greenhouse_id == gh.id,
+                SensorRegistry.zone_id == zone_id,
+                SensorRegistry.plot_id == plot_id,
+            )
         ).all()
     )
     for key in reg_keys:
@@ -241,77 +464,80 @@ def _persist_env_snapshot(db: Session, gh: Greenhouse, values: dict[str, float])
             db.add(
                 DynamicSensorReading(
                     greenhouse_id=gh.id,
+                    zone_id=zone_id,
+                    plot_id=plot_id,
                     metric_key=key,
                     value=float(values[key]),
                     recorded_at=now,
                 )
             )
-
-    # For simulator greenhouses, also write first plot GatewayReading so Overview stays live
-    if gh.is_simulator:
-        layout = db.scalar(select(DummyLayout).where(DummyLayout.greenhouse_id == gh.id))
-        zone_id, plot_id = 'zone-1', 'plot-1'
-        if layout and layout.zones:
-            z0 = layout.zones[0]
-            zone_id = str(z0.get('id', 'zone-1'))
-            plots = z0.get('plots') or []
-            if plots:
-                plot_id = str(plots[0].get('id', 'plot-1'))
-
-        for metric in CORE_SENSOR_META:
-            if metric in values:
-                db.add(
-                    GatewayReading(
-                        greenhouse_id=gh.id,
-                        zone_id=zone_id,
-                        plot_id=plot_id,
-                        metric=metric,
-                        value=float(values[metric]),
-                        recorded_at=now,
-                    )
+            db.add(
+                GatewayReading(
+                    greenhouse_id=gh.id,
+                    zone_id=zone_id,
+                    plot_id=plot_id,
+                    metric=key,
+                    value=float(values[key]),
+                    recorded_at=now,
                 )
+            )
+
+    for metric in CORE_SENSOR_META:
+        if metric in values:
+            db.add(
+                GatewayReading(
+                    greenhouse_id=gh.id,
+                    zone_id=zone_id,
+                    plot_id=plot_id,
+                    metric=metric,
+                    value=float(values[metric]),
+                    recorded_at=now,
+                )
+            )
 
 
-def step_environment_physics(db: Session, gh: Greenhouse) -> dict[str, float]:
-    """Advance virtual environment by 1 tick (~3s) according to actuator states."""
-    rt = get_or_init_env(db, gh)
-    actuators = ensure_virtual_actuators(db, gh.id)
+def step_environment_physics(
+    db: Session, gh: Greenhouse, zone_id: str, plot_id: str
+) -> dict[str, float]:
+    """Advance virtual physics by 1 tick for `(gh.id, zone_id, plot_id)`."""
+    if not gh.is_simulator:
+        return read_real_plot_values(db, gh, zone_id, plot_id)
+
+    rt = get_or_init_env(db, gh, zone_id, plot_id)
+    actuators = ensure_plot_actuators(db, gh.id, zone_id, plot_id)
 
     fan_on = actuators['fan'].state == 'ON' or actuators['roof'].state == 'OPEN'
     pump_on = actuators['pump'].state == 'ON'
     light_on = actuators['light'].state == 'ON'
 
-    mode = 'dummy' if gh.is_simulator else 'real'
-    profiles = profile_for(db, gh.id, mode)
-    thresholds: dict[str, tuple[float | None, float | None]] = {
-        m: (p.warning_min, p.warning_max) for m, p in profiles.items()
-    }
+    profiles = profile_for(db, gh.id, 'dummy')
+    overrides = load_plot_overrides(db, gh.id)
+    all_metrics = set(profiles.keys()) | {m for (z, p, m) in overrides if z == zone_id and p == plot_id}
+    thresholds: dict[str, tuple[float | None, float | None]] = {}
+    for m in all_metrics:
+        eff = effective_profile(profiles, overrides, zone_id, plot_id, m)
+        if eff is not None:
+            thresholds[m] = (eff.warning_min, eff.warning_max)
 
     with _env_lock:
         v = dict(rt.values)
 
-        # 1. Air temperature (°C)
         temp = v.get('air_temperature', 24.5)
         if fan_on:
             temp -= 0.9
         else:
-            # Gentle daytime warming drift toward 26.8°C
-            ambient_target = 26.8
-            temp += (ambient_target - temp) * 0.08
+            temp += (26.8 - temp) * 0.08
         if pump_on:
             temp -= 0.15
         v['air_temperature'] = round(max(10.0, min(45.0, temp)), 2)
 
-        # 2. Soil moisture (%)
         soil = v.get('soil_moisture', 58.0)
         if pump_on:
             soil += 4.2
         else:
-            # Natural evapotranspiration drying
             soil -= 0.45
         v['soil_moisture'] = round(max(5.0, min(98.0, soil)), 2)
 
-        # 3. Air humidity (%)
         hum = v.get('air_humidity', 65.0)
         if fan_on:
             hum -= 1.8
@@ -321,7 +547,6 @@ def step_environment_physics(db: Session, gh: Greenhouse) -> dict[str, float]:
             hum += (66.0 - hum) * 0.07
         v['air_humidity'] = round(max(20.0, min(98.0, hum)), 2)
 
-        # 4. Light intensity (lux)
         lux = v.get('light_lux', 14000.0)
         if light_on:
             lux = min(26000.0, lux + 2400.0)
@@ -329,7 +554,6 @@ def step_environment_physics(db: Session, gh: Greenhouse) -> dict[str, float]:
             lux += (14500.0 - lux) * 0.1
         v['light_lux'] = round(max(0.0, lux), 0)
 
-        # 5. Optional dynamic sensors (e.g., co2_ppm, bh1750_lx)
         if 'co2_ppm' in v:
             co2 = v['co2_ppm']
             if fan_on:
@@ -350,7 +574,7 @@ def step_environment_physics(db: Session, gh: Greenhouse) -> dict[str, float]:
         rt.updated_at = datetime.now(timezone.utc)
         rt.accumulator.record(v, thresholds)
 
-    _persist_env_snapshot(db, gh, v)
+    _persist_env_snapshot(db, gh, zone_id, plot_id, v)
     return v
 
 
@@ -366,14 +590,25 @@ FAULT_PRESETS: dict[str, tuple[str, dict[str, float]]] = {
 def inject_environment_fault(
     db: Session,
     gh: Greenhouse,
+    zone_id: str,
+    plot_id: str,
     fault: str,
     custom_values: dict[str, float] | None = None,
 ) -> tuple[str, dict[str, float]]:
-    """Inject an environmental fault/spike to demonstrate closed-loop recovery."""
-    rt = get_or_init_env(db, gh)
+    if not gh.is_simulator:
+        raise HTTPException(
+            403,
+            'Giả lập sự cố môi trường chỉ áp dụng trên nhà kính Simulator (không làm sai lệch dữ liệu cảm biến thật).',
+        )
+
+    rt = get_or_init_env(db, gh, zone_id, plot_id)
     regs = set(
         db.scalars(
-            select(SensorRegistry.metric_key).where(SensorRegistry.greenhouse_id == gh.id)
+            select(SensorRegistry.metric_key).where(
+                SensorRegistry.greenhouse_id == gh.id,
+                SensorRegistry.zone_id == zone_id,
+                SensorRegistry.plot_id == plot_id,
+            )
         ).all()
     )
 
@@ -388,7 +623,6 @@ def inject_environment_fault(
                 raise ValueError(f'Unknown fault preset: {fault}')
             label, overrides = preset
             for k, val in overrides.items():
-                # Only set dynamic keys if already discovered or core
                 if k in CORE_SENSOR_META or k in regs or k in rt.values:
                     rt.values[k] = round(float(val), 2)
 
@@ -401,17 +635,113 @@ def inject_environment_fault(
         rt.updated_at = datetime.now(timezone.utc)
         snap = dict(rt.values)
 
-    _persist_env_snapshot(db, gh, snap)
+    _persist_env_snapshot(db, gh, zone_id, plot_id, snap)
     db.commit()
     return label, snap
 
 
-def consume_daily_env_summary(db: Session, gh: Greenhouse) -> dict:
-    rt = get_or_init_env(db, gh)
+def _compute_real_plot_daily_summary(
+    db: Session, gh: Greenhouse, zone_id: str, plot_id: str
+) -> dict:
+    """Summarize actual hardware measurements of `(zone_id, plot_id)` over the last 24h."""
+    z_row = db.scalar(
+        select(Zone).where(Zone.greenhouse_id == gh.id, Zone.external_id == zone_id)
+    )
+    p_row = (
+        db.scalar(select(Plot).where(Plot.zone_id == z_row.id, Plot.external_id == plot_id))
+        if z_row
+        else None
+    )
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    base_profiles = profile_for(db, gh.id, 'real')
+    overrides = load_plot_overrides(db, gh.id)
+    all_m = set(base_profiles.keys()) | {m for (z, p, m) in overrides if z == zone_id and p == plot_id}
+    profiles = {
+        m: effective_profile(base_profiles, overrides, zone_id, plot_id, m)
+        for m in all_m
+    }
+
+    rows: list[PlotMeasurement] = []
+    if p_row is not None:
+        rows = db.scalars(
+            select(PlotMeasurement).where(
+                PlotMeasurement.plot_id == p_row.id,
+                PlotMeasurement.quality == 'OK',
+                PlotMeasurement.recorded_at >= since,
+            )
+        ).all()
+        if not rows:
+            # Fall back to latest available real measurements of that plot if older than 24h
+            rows = db.scalars(
+                select(PlotMeasurement)
+                .where(PlotMeasurement.plot_id == p_row.id, PlotMeasurement.quality == 'OK')
+                .order_by(PlotMeasurement.recorded_at.desc())
+                .limit(50)
+            ).all()
+
+    if not rows:
+        raise HTTPException(
+            409,
+            f'Plot "{plot_id}" (Zone "{zone_id}") chưa có số đo cảm biến thực tế hợp lệ để mô phỏng tăng trưởng.',
+        )
+
+    by_m: dict[str, list[float]] = {}
+    in_ok = 0
+    checked = 0
+    heat_shock = False
+    dry_soil = False
+
+    t_prof = profiles.get('air_temperature')
+    s_prof = profiles.get('soil_moisture')
+
+    for r in rows:
+        if r.value is None:
+            continue
+        val = float(r.value)
+        by_m.setdefault(r.metric, []).append(val)
+        prof = profiles.get(r.metric)
+        if prof and (prof.warning_min is not None or prof.warning_max is not None):
+            checked += 1
+            low_bad = prof.warning_min is not None and val < prof.warning_min
+            high_bad = prof.warning_max is not None and val > prof.warning_max
+            if not low_bad and not high_bad:
+                in_ok += 1
+        if r.metric == 'air_temperature' and t_prof and t_prof.warning_max is not None and val > t_prof.warning_max + 3.0:
+            heat_shock = True
+        if r.metric == 'soil_moisture' and s_prof and s_prof.warning_min is not None and val < max(5.0, s_prof.warning_min - 8.0):
+            dry_soil = True
+
+    def _mean(k: str) -> float | None:
+        arr = by_m.get(k)
+        return round(sum(arr) / len(arr), 1) if arr else None
+
+    in_range_pct = round(100.0 * in_ok / checked, 1) if checked > 0 else 85.0
+    return {
+        'in_range_pct': in_range_pct,
+        'heat_shock': heat_shock,
+        'dry_soil': dry_soil,
+        'avg_temp': _mean('air_temperature'),
+        'avg_humidity': _mean('air_humidity'),
+        'avg_soil_moisture': _mean('soil_moisture'),
+    }
+
+
+def consume_daily_env_summary(
+    db: Session, gh: Greenhouse, zone_id: str, plot_id: str
+) -> dict:
+    if not gh.is_simulator:
+        return _compute_real_plot_daily_summary(db, gh, zone_id, plot_id)
+    rt = get_or_init_env(db, gh, zone_id, plot_id)
     with _env_lock:
         return rt.accumulator.snapshot_and_reset(rt.values)
 
 
-def reset_env_runtime(greenhouse_id: int) -> None:
+def reset_env_runtime(
+    greenhouse_id: int, zone_id: str | None = None, plot_id: str | None = None
+) -> None:
     with _env_lock:
-        _runtimes.pop(greenhouse_id, None)
+        if zone_id is not None and plot_id is not None:
+            _runtimes.pop((greenhouse_id, zone_id, plot_id), None)
+        else:
+            for k in [k for k in _runtimes if k[0] == greenhouse_id]:
+                _runtimes.pop(k, None)

@@ -14,6 +14,87 @@ Agri.ready.then(async user => {
   const zoneLayout = document.getElementById('zone-layout');
   const sensorCards = [...document.querySelectorAll('.overview-sensor-card')];
   const sensorMap = new Map(sensorCards.map(card => [card.dataset.metric, card]));
+  const overviewGrid = document.getElementById('overview-sensor-grid') || document.querySelector('.overviewgrid');
+  const knownDynamicKeys = new Set();
+  let initialDynamicSyncDone = false;
+
+  const DYN_ICON_MAP = {
+    sun: '☀️', droplet: '💧', thermometer: '🌡️', wind: '🌬️',
+    zap: '⚡', sprout: '🌱', flask: '🧪', activity: '📡'
+  };
+
+  function showOverviewToast(text) {
+    let stack = document.getElementById('ai-toast-stack');
+    if (!stack) {
+      stack = document.createElement('div');
+      stack.id = 'ai-toast-stack';
+      stack.className = 'ai-toast-stack';
+      document.body.append(stack);
+    }
+    const toast = document.createElement('div');
+    toast.className = 'ai-toast';
+    toast.textContent = text;
+    stack.append(toast);
+    setTimeout(() => toast.remove(), 5200);
+  }
+
+  async function syncDynamicOverviewSensors() {
+    if (!overviewGrid) return;
+    try {
+      const live = await Agri.api(`/greenhouses/${id}/sensors/live`);
+      for (const s of (live.sensors || [])) {
+        // Also keep core simulator readings fresh on Overview when Auto-Pilot / Sim runs!
+        if (!s.auto_discovered) continue;
+        if (sensorMap.has(s.metric_key)) continue;
+
+        if (!knownDynamicKeys.has(s.metric_key)) {
+          knownDynamicKeys.add(s.metric_key);
+          if (initialDynamicSyncDone) {
+            const u = s.unit ? ` (${s.unit})` : '';
+            showOverviewToast(`🔌 Đã phát hiện cảm biến mới trên nhà kính: ${s.display_name}${u}`);
+          }
+        }
+
+        let dynCard = overviewGrid.querySelector(`.overview-sensor-card[data-dyn-metric="${CSS.escape(s.metric_key)}"]`);
+        if (!dynCard) {
+          dynCard = document.createElement('div');
+          dynCard.className = 'card overview-sensor-card';
+          dynCard.dataset.dynMetric = s.metric_key;
+          dynCard.style.borderColor = '#9fd461';
+          const icon = DYN_ICON_MAP[s.icon] || '📡';
+          dynCard.innerHTML = `
+            <div class="tiny" style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+              <span class="dyn-ov-title">${icon} ${Agri.escape(s.display_name)}</span>
+              <span class="ai-chip auto-added">🧠 AI Auto-Added</span>
+            </div>
+            <div class="metric">—</div>
+            <div class="tiny sensor-source">AI Plug-and-Play</div>
+          `;
+          overviewGrid.append(dynCard);
+        }
+
+        const valEl = dynCard.querySelector('.metric');
+        const srcEl = dynCard.querySelector('.sensor-source');
+        const locTxt = Array.isArray(s.locations) && s.locations.length
+          ? `📍 ${s.locations.join(', ')}`
+          : `📍 ${s.zone_id}/${s.plot_id}`;
+        if (s.value == null) {
+          valEl.textContent = '—';
+          srcEl.textContent = `No reading yet · ${locTxt}`;
+        } else {
+          const formatted = Number(s.value).toLocaleString(undefined, { maximumFractionDigits: 2 });
+          valEl.textContent = `${formatted}${s.unit ? ' ' + s.unit : ''}`;
+          const thrInfo = (s.min_threshold != null && s.max_threshold != null)
+            ? `Ngưỡng: ${s.min_threshold}–${s.max_threshold}${s.unit ? ' ' + s.unit : ''} · ${locTxt}`
+            : `AI Plug-and-Play · ${locTxt}`;
+          srcEl.textContent = thrInfo;
+        }
+      }
+      initialDynamicSyncDone = true;
+    } catch {
+      // Quietly ignore transient polling issues
+    }
+  }
   let latestReal = [];
   let latestDummy = [];
   let dummyPlotStatuses = new Map();
@@ -101,6 +182,7 @@ Agri.ready.then(async user => {
       }
       renderSensorCards(requestedMode);
       renderPlotColors(requestedMode);
+      await syncDynamicOverviewSensors();
     } catch (error) {
       console.warn('Live readings could not be updated:', error);
     } finally {
@@ -140,7 +222,7 @@ Agri.ready.then(async user => {
     card.className = `analytics-metric metric-${appearance.style}`;
 
     const label = document.createElement('small');
-    label.textContent = metricLabel(entry.metric);
+    label.textContent = entry.label || metricLabel(entry.metric);
 
     const value = document.createElement('strong');
     value.textContent = entry.value == null
@@ -330,6 +412,7 @@ Agri.ready.then(async user => {
       // Overview displays LIVE readings. The Analytics chart separately
       // displays the 30-day DAILY averages from /analytics/history.
       renderSensorCards(mode);
+      await syncDynamicOverviewSensors();
 
     } catch (error) { zoneLayout.textContent = error.message; }
     finally { refreshing = false; }

@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from database import Greenhouse,db_session
 from gateway import GatewayConfig,GatewayWorkerStatus,MonitoringProfile,METRICS,generate_gateway,profile_for,rollup_closed_days,evaluate,describe_threshold,plot_health_status
+from sim_models import SensorRegistry
 
 class Range(BaseModel):
  minimum:float
@@ -81,6 +82,7 @@ def make_gateway_router(get_user):
   cfg=db.get(GatewayConfig,greenhouse_id)
   maximum_age=max(45,(cfg.interval_seconds*3 if cfg else 45))
   profiles=profile_for(db,greenhouse_id,'dummy')
+  dyn_map={r.metric_key:(r.display_name,r.unit) for r in db.scalars(select(SensorRegistry).where(SensorRegistry.greenhouse_id==greenhouse_id)).all()}
   rows=db.scalars(select(GatewayReading).where(GatewayReading.greenhouse_id==greenhouse_id)
      .order_by(GatewayReading.recorded_at.desc(),GatewayReading.id.desc()).limit(10000)).all()
   seen=set();readings=[];status_by_plot={};now=datetime.now(timezone.utc)
@@ -91,10 +93,11 @@ def make_gateway_router(get_user):
    ts=r.recorded_at if r.recorded_at.tzinfo else r.recorded_at.replace(tzinfo=timezone.utc)
    freshness='fresh' if 0<=(now-ts).total_seconds()<=maximum_age else 'stale'
    classification=evaluate(r.value,profiles.get(r.metric)) if freshness=='fresh' else 'unknown'
-   reason=(describe_threshold(r.value,profiles.get(r.metric),classification,
-            METRICS.get(r.metric,('','',None,None))[1]) if freshness=='fresh' else 'Stale')
-   readings.append({'zone_id':r.zone_id,'plot_id':r.plot_id,'metric':r.metric,'value':r.value if freshness=='fresh' else None,
-                    'unit':METRICS.get(r.metric,('','',None,None))[1], 'status':freshness,
+   unit_str=METRICS[r.metric][1] if r.metric in METRICS else dyn_map.get(r.metric,('',''))[1]
+   label_str=METRICS[r.metric][0] if r.metric in METRICS else dyn_map.get(r.metric,(r.metric,''))[0]
+   reason=(describe_threshold(r.value,profiles.get(r.metric),classification,unit_str) if freshness=='fresh' else 'Stale')
+   readings.append({'zone_id':r.zone_id,'plot_id':r.plot_id,'metric':r.metric,'label':label_str,'value':r.value if freshness=='fresh' else None,
+                    'unit':unit_str, 'status':freshness,
                     'classification':classification,'reason':reason,'timestamp':ts.isoformat(),'provenance':'SIMULATED'})
    status_by_plot.setdefault((r.zone_id,r.plot_id),[]).append((freshness,classification))
   statuses=[]
@@ -111,13 +114,23 @@ def make_gateway_router(get_user):
   correct_mode(g,mode)
   if mode not in ('dummy','real'):raise HTTPException(422,'Invalid mode')
   current=profile_for(db,greenhouse_id,mode)
+  dyn_regs=db.scalars(select(SensorRegistry).where(SensorRegistry.greenhouse_id==greenhouse_id).order_by(SensorRegistry.id.asc())).all()
+  uniq_dyn={}
+  for r in dyn_regs:
+   if r.metric_key not in METRICS and r.metric_key not in uniq_dyn:
+    uniq_dyn[r.metric_key]=r
+  all_keys=list(METRICS.keys())+list(uniq_dyn.keys())
   return {'greenhouse_id':greenhouse_id,'mode':mode,
-   'metrics':{k:{key:getattr(current[k],key) if k in current else None for key in ('warning_min','warning_max','critical_min','critical_max')} for k in METRICS}}
+   'metrics':{k:{key:getattr(current[k],key) if k in current else None for key in ('warning_min','warning_max','critical_min','critical_max')} for k in all_keys},
+   'dynamic_sensors':[{'key':r.metric_key,'name':r.display_name,'unit':r.unit} for r in uniq_dyn.values()]}
  @router.put('/thresholds')
  def set_thresholds(greenhouse_id:int,body:ThresholdUpdate,user=Depends(get_user),db:Session=Depends(db_session)):
   g=owner(greenhouse_id,user,db)
   correct_mode(g,body.mode)
-  if body.mode not in ('real','dummy') or set(body.metrics)!=set(METRICS):raise HTTPException(422,'Invalid mode or metric list')
+  dyn_keys={r.metric_key for r in db.scalars(select(SensorRegistry).where(SensorRegistry.greenhouse_id==greenhouse_id)).all()}
+  allowed_keys=set(METRICS)|dyn_keys
+  if body.mode not in ('real','dummy') or not set(METRICS).issubset(set(body.metrics)) or not set(body.metrics).issubset(allowed_keys):
+   raise HTTPException(422,'Invalid mode or metric list')
   for key,t in body.metrics.items():
    a,b,c,d=t.warning_min,t.warning_max,t.critical_min,t.critical_max
    if a is not None and b is not None and a>=b:raise HTTPException(422,f'{key}: invalid warning range')
@@ -130,6 +143,10 @@ def make_gateway_router(get_user):
     p=current.get(metric)
     if p is None:p=MonitoringProfile(greenhouse_id=gh,mode=body.mode,metric=metric);db.add(p)
     for field,value in t.model_dump().items():setattr(p,field,value)
+    reg=db.scalar(select(SensorRegistry).where(SensorRegistry.greenhouse_id==gh,SensorRegistry.metric_key==metric))
+    if reg is not None:
+     reg.min_threshold=t.warning_min
+     reg.max_threshold=t.warning_max
   db.commit()
   return {'updated_greenhouses':ids,'mode':body.mode}
  return router

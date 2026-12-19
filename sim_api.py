@@ -1,8 +1,8 @@
-"""API router for Closed-Loop Auto-Control, Discrete-Step LLM Growth Simulator & AI Sensor Auto-Discovery."""
+"""Zone/Plot-scoped API router for Closed-Loop Auto-Control, LLM Growth Simulator & Sensor Auto-Discovery."""
 from datetime import date, datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from auto_control_service import (
@@ -10,7 +10,15 @@ from auto_control_service import (
     evaluate_hysteresis_control,
     run_autopilot_tick,
 )
-from database import Greenhouse, db_session
+from database import (
+    Greenhouse,
+    IoTDevice,
+    Plot,
+    PlotMeasurement,
+    SensorQualityEvent,
+    Zone,
+    db_session,
+)
 from default_thresholds import add_missing_default_profiles
 from gateway import MonitoringProfile
 from growth_tracker import GrowthCheckin, PlantingBatch
@@ -23,10 +31,12 @@ from operations import Alert
 from sim_env_service import (
     CORE_SENSOR_META,
     consume_daily_env_summary,
+    ensure_plot_actuators,
     ensure_virtual_actuators,
     get_or_init_env,
     inject_environment_fault,
     reset_env_runtime,
+    resolve_zone_plot,
     update_env_metric,
 )
 from sim_models import (
@@ -34,14 +44,18 @@ from sim_models import (
     SensorRegistry,
     SimulationRun,
     SimulationState,
+    effective_profile,
+    load_plot_overrides,
 )
 
-# In-memory cache of known (greenhouse_id, metric_key) pairs to avoid repeated DB/LLM calls.
-_registry_cache: set[tuple[int, str]] = set()
+# In-memory cache of known (greenhouse_id, zone_id, plot_id, metric_key) registrations
+_registry_cache: set[tuple[int, str, str, str]] = set()
 
 
 class SimStepRequest(BaseModel):
     greenhouse_id: int
+    zone_id: str = ''
+    plot_id: str = ''
     batch_id: int | None = None
     in_range_pct: float | None = Field(default=None, ge=0.0, le=100.0)
     heat_shock: bool | None = None
@@ -53,31 +67,51 @@ class SimStepRequest(BaseModel):
 
 class AutoPilotToggleRequest(BaseModel):
     greenhouse_id: int
+    zone_id: str = ''
+    plot_id: str = ''
     enabled: bool
 
 
 class SimTickRequest(BaseModel):
     greenhouse_id: int
+    zone_id: str = ''
+    plot_id: str = ''
 
 
 class FaultInjectRequest(BaseModel):
     greenhouse_id: int
+    zone_id: str = ''
+    plot_id: str = ''
     fault: str = Field(default='heatwave', max_length=40)
     custom_values: dict[str, float] | None = None
 
 
 class DynamicDiscoverRequest(BaseModel):
     greenhouse_id: int
+    zone_id: str = ''
+    plot_id: str = ''
     readings: dict[str, float] = Field(min_length=1)
 
 
-def get_or_create_sim_state(db: Session, greenhouse_id: int, batch_id: int | None = None) -> SimulationState:
+def get_or_create_sim_state(
+    db: Session,
+    greenhouse_id: int,
+    zone_id: str,
+    plot_id: str,
+    batch_id: int | None = None,
+) -> SimulationState:
     state = db.scalar(
-        select(SimulationState).where(SimulationState.greenhouse_id == greenhouse_id)
+        select(SimulationState).where(
+            SimulationState.greenhouse_id == greenhouse_id,
+            SimulationState.zone_id == zone_id,
+            SimulationState.plot_id == plot_id,
+        )
     )
     if state is None:
         state = SimulationState(
             greenhouse_id=greenhouse_id,
+            zone_id=zone_id,
+            plot_id=plot_id,
             batch_id=batch_id,
             current_day=0,
             stage='seedling',
@@ -93,17 +127,29 @@ def get_or_create_sim_state(db: Session, greenhouse_id: int, batch_id: int | Non
 def register_or_discover_sensor(
     db: Session,
     gh: Greenhouse,
+    zone_id: str,
+    plot_id: str,
     metric_key: str,
     value: float,
+    crop_hint: str | None = None,
+    device: IoTDevice | None = None,
 ) -> tuple[SensorRegistry | None, bool]:
-    """Ensure dynamic sensor exists in sensor_registry (calling LLM once if unknown) and store reading."""
-    update_env_metric(db, gh, metric_key, float(value))
+    """Attach & record sensor reading strictly to `(gh.id, zone_id, plot_id)`."""
+    now = datetime.now(timezone.utc)
+    fval = float(value)
 
-    # If it is already a built-in core metric, just update its value without duplicating as auto-discovered
+    if gh.is_simulator:
+        update_env_metric(db, gh, zone_id, plot_id, metric_key, fval)
+
+    # Core sensor: update real/sim plot measurement without marking as auto-discovered
     if metric_key in CORE_SENSOR_META:
+        if not gh.is_simulator and device is not None:
+            _record_real_plot_measurement(
+                db, gh.id, device, zone_id, plot_id, metric_key, fval, CORE_SENSOR_META[metric_key]['unit'], now
+            )
         return None, False
 
-    cache_key = (gh.id, metric_key)
+    cache_key = (gh.id, zone_id, plot_id, metric_key)
     reg = None
     newly_discovered = False
 
@@ -111,72 +157,173 @@ def register_or_discover_sensor(
         reg = db.scalar(
             select(SensorRegistry).where(
                 SensorRegistry.greenhouse_id == gh.id,
+                SensorRegistry.zone_id == zone_id,
+                SensorRegistry.plot_id == plot_id,
                 SensorRegistry.metric_key == metric_key,
             )
         )
         if reg is None:
-            discovered, _used_fallback = discover_sensor_with_llm(
-                raw_key=metric_key,
-                sample_value=value,
-                crop=gh.crop or 'lettuce',
-            )
-            reg = SensorRegistry(
-                greenhouse_id=gh.id,
-                metric_key=metric_key,
-                display_name=discovered.display_name,
-                unit=discovered.unit,
-                category=discovered.category,
-                icon=discovered.icon,
-                min_threshold=discovered.default_min,
-                max_threshold=discovered.default_max,
-                mapped_actuator=discovered.mapped_actuator,
-                auto_discovered=True,
-            )
-            db.add(reg)
-            db.flush()
-
-            # Sync discovered min/max to MonitoringProfile so Auto-Control can use it immediately.
-            if discovered.default_min is not None and discovered.default_max is not None:
-                mode = 'dummy' if gh.is_simulator else 'real'
-                existing_prof = db.scalar(
-                    select(MonitoringProfile).where(
-                        MonitoringProfile.greenhouse_id == gh.id,
-                        MonitoringProfile.mode == mode,
-                        MonitoringProfile.metric == metric_key,
-                    )
+            # Reuse metadata if another plot in the same greenhouse already discovered this metric_key
+            sibling = db.scalar(
+                select(SensorRegistry)
+                .where(
+                    SensorRegistry.greenhouse_id == gh.id,
+                    SensorRegistry.metric_key == metric_key,
                 )
-                if existing_prof is None:
-                    db.add(
-                        MonitoringProfile(
-                            greenhouse_id=gh.id,
-                            mode=mode,
-                            metric=metric_key,
-                            warning_min=discovered.default_min,
-                            warning_max=discovered.default_max,
+                .limit(1)
+            )
+            if sibling is not None:
+                reg = SensorRegistry(
+                    greenhouse_id=gh.id,
+                    zone_id=zone_id,
+                    plot_id=plot_id,
+                    metric_key=metric_key,
+                    display_name=sibling.display_name,
+                    unit=sibling.unit,
+                    category=sibling.category,
+                    icon=sibling.icon,
+                    min_threshold=sibling.min_threshold,
+                    max_threshold=sibling.max_threshold,
+                    mapped_actuator=sibling.mapped_actuator,
+                    auto_discovered=True,
+                )
+            else:
+                discovered, _used_fallback = discover_sensor_with_llm(
+                    raw_key=metric_key,
+                    sample_value=fval,
+                    crop=crop_hint or gh.crop or 'lettuce',
+                )
+                reg = SensorRegistry(
+                    greenhouse_id=gh.id,
+                    zone_id=zone_id,
+                    plot_id=plot_id,
+                    metric_key=metric_key,
+                    display_name=discovered.display_name,
+                    unit=discovered.unit,
+                    category=discovered.category,
+                    icon=discovered.icon,
+                    min_threshold=discovered.default_min,
+                    max_threshold=discovered.default_max,
+                    mapped_actuator=discovered.mapped_actuator,
+                    auto_discovered=True,
+                )
+                if discovered.default_min is not None and discovered.default_max is not None:
+                    mode = 'dummy' if gh.is_simulator else 'real'
+                    existing_prof = db.scalar(
+                        select(MonitoringProfile).where(
+                            MonitoringProfile.greenhouse_id == gh.id,
+                            MonitoringProfile.mode == mode,
+                            MonitoringProfile.metric == metric_key,
                         )
                     )
+                    if existing_prof is None:
+                        db.add(
+                            MonitoringProfile(
+                                greenhouse_id=gh.id,
+                                mode=mode,
+                                metric=metric_key,
+                                warning_min=discovered.default_min,
+                                warning_max=discovered.default_max,
+                            )
+                        )
+            db.add(reg)
+            db.flush()
             newly_discovered = True
         _registry_cache.add(cache_key)
     else:
         reg = db.scalar(
             select(SensorRegistry).where(
                 SensorRegistry.greenhouse_id == gh.id,
+                SensorRegistry.zone_id == zone_id,
+                SensorRegistry.plot_id == plot_id,
                 SensorRegistry.metric_key == metric_key,
             )
         )
         if reg is None:
             _registry_cache.discard(cache_key)
-            return register_or_discover_sensor(db, gh, metric_key, value)
+            return register_or_discover_sensor(
+                db, gh, zone_id, plot_id, metric_key, fval, crop_hint=crop_hint, device=device
+            )
 
     db.add(
         DynamicSensorReading(
             greenhouse_id=gh.id,
+            zone_id=zone_id,
+            plot_id=plot_id,
             metric_key=metric_key,
-            value=float(value),
-            recorded_at=datetime.now(timezone.utc),
+            value=fval,
+            recorded_at=now,
         )
     )
+
+    if not gh.is_simulator:
+        target_dev = device or db.scalar(
+            select(IoTDevice).where(IoTDevice.greenhouse_id == gh.id).limit(1)
+        )
+        if target_dev is not None:
+            _record_real_plot_measurement(
+                db, gh.id, target_dev, zone_id, plot_id, metric_key, fval, reg.unit, now
+            )
+
     return reg, newly_discovered
+
+
+def _record_real_plot_measurement(
+    db: Session,
+    greenhouse_id: int,
+    device: IoTDevice,
+    zone_id: str,
+    plot_id: str,
+    metric_key: str,
+    value: float,
+    unit: str,
+    now: datetime,
+) -> None:
+    z_row = db.scalar(
+        select(Zone).where(Zone.greenhouse_id == greenhouse_id, Zone.external_id == zone_id)
+    )
+    if z_row is None:
+        z_row = Zone(greenhouse_id=greenhouse_id, external_id=zone_id, name=zone_id)
+        db.add(z_row)
+        db.flush()
+    p_row = db.scalar(
+        select(Plot).where(Plot.zone_id == z_row.id, Plot.external_id == plot_id)
+    )
+    if p_row is None:
+        p_row = Plot(zone_id=z_row.id, external_id=plot_id, name=plot_id)
+        db.add(p_row)
+        db.flush()
+
+    prov = 'SIMULATED' if device.hardware_id.upper().startswith('ESP32-SIM-') else 'REAL'
+    msg_id = f'dyn-{int(now.timestamp() * 1000)}-{metric_key}'[:100]
+    db.add(
+        SensorQualityEvent(
+            device_id=device.id,
+            plot_id=p_row.id,
+            metric=metric_key,
+            value=value,
+            unit=unit,
+            quality='OK',
+            provenance=prov,
+            message_id=msg_id,
+            recorded_at=now,
+        )
+    )
+    db.add(
+        PlotMeasurement(
+            device_id=device.id,
+            plot_id=p_row.id,
+            metric=metric_key,
+            value=value,
+            unit=unit,
+            recorded_at=now,
+            provenance=prov,
+            quality='OK',
+            message_id=msg_id,
+            received_at=now,
+        )
+    )
+    device.last_seen_at = now
 
 
 def make_sim_router(get_user):
@@ -196,21 +343,57 @@ def make_sim_router(get_user):
     @router.get('/api/sim/state/{greenhouse_id}')
     def get_sim_state(
         greenhouse_id: int,
+        zone_id: str = Query(default=''),
+        plot_id: str = Query(default=''),
         user=Depends(get_user),
         db: Session = Depends(db_session),
     ):
-        _owned_greenhouse(greenhouse_id, user, db)
+        gh = _owned_greenhouse(greenhouse_id, user, db)
+        try:
+            z_id, p_id, plot_crop = resolve_zone_plot(db, gh, zone_id, plot_id)
+        except HTTPException as exc:
+            if exc.status_code == 409:
+                return {
+                    'state': {
+                        'greenhouse_id': greenhouse_id,
+                        'zone_id': '',
+                        'plot_id': '',
+                        'crop': gh.crop or '',
+                        'waiting_for_node': True,
+                        'current_day': 0,
+                        'stage': 'seedling',
+                        'height_cm': 4.0,
+                        'health_score': 100,
+                        'auto_pilot_enabled': False,
+                        'last_narrative': None,
+                    },
+                    'runs': [],
+                }
+            raise
+
         state = db.scalar(
-            select(SimulationState).where(SimulationState.greenhouse_id == greenhouse_id)
+            select(SimulationState).where(
+                SimulationState.greenhouse_id == greenhouse_id,
+                SimulationState.zone_id == z_id,
+                SimulationState.plot_id == p_id,
+            )
         )
         runs = db.scalars(
             select(SimulationRun)
-            .where(SimulationRun.greenhouse_id == greenhouse_id)
+            .where(
+                SimulationRun.greenhouse_id == greenhouse_id,
+                SimulationRun.zone_id == z_id,
+                SimulationRun.plot_id == p_id,
+            )
             .order_by(SimulationRun.sim_day.asc(), SimulationRun.id.asc())
         ).all()
         return {
             'state': {
                 'greenhouse_id': greenhouse_id,
+                'zone_id': z_id,
+                'plot_id': p_id,
+                'crop': plot_crop,
+                'waiting_for_node': False,
                 'current_day': state.current_day if state else 0,
                 'stage': state.stage if state else 'seedling',
                 'height_cm': state.height_cm if state else 4.0,
@@ -221,6 +404,8 @@ def make_sim_router(get_user):
             'runs': [
                 {
                     'sim_day': r.sim_day,
+                    'zone_id': r.zone_id,
+                    'plot_id': r.plot_id,
                     'stage': r.stage,
                     'growth_delta_cm': r.growth_delta_cm,
                     'health_delta': r.health_delta,
@@ -242,14 +427,17 @@ def make_sim_router(get_user):
         db: Session = Depends(db_session),
     ):
         gh = _owned_greenhouse(body.greenhouse_id, user, db)
-        state = get_or_create_sim_state(db, gh.id)
+        z_id, p_id, _ = resolve_zone_plot(db, gh, body.zone_id, body.plot_id)
+        state = get_or_create_sim_state(db, gh.id, z_id, p_id)
         state.auto_pilot_enabled = bool(body.enabled)
         events = []
         if state.auto_pilot_enabled:
-            events = evaluate_hysteresis_control(db, gh)
+            events = evaluate_hysteresis_control(db, gh, None, z_id, p_id)
         db.commit()
         return {
             'greenhouse_id': gh.id,
+            'zone_id': z_id,
+            'plot_id': p_id,
             'auto_pilot_enabled': state.auto_pilot_enabled,
             'events': events,
         }
@@ -262,7 +450,7 @@ def make_sim_router(get_user):
         db: Session = Depends(db_session),
     ):
         gh = _owned_greenhouse(body.greenhouse_id, user, db)
-        return run_autopilot_tick(db, gh)
+        return run_autopilot_tick(db, gh, body.zone_id, body.plot_id)
 
     @router.post('/api/sim/inject-fault')
     def inject_fault_endpoint(
@@ -272,21 +460,24 @@ def make_sim_router(get_user):
         db: Session = Depends(db_session),
     ):
         gh = _owned_greenhouse(body.greenhouse_id, user, db)
+        z_id, p_id, _ = resolve_zone_plot(db, gh, body.zone_id, body.plot_id)
         try:
             label, values = inject_environment_fault(
-                db, gh, body.fault, body.custom_values
+                db, gh, z_id, p_id, body.fault, body.custom_values
             )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
-        state = get_or_create_sim_state(db, gh.id)
+        state = get_or_create_sim_state(db, gh.id, z_id, p_id)
         events = []
         if state.auto_pilot_enabled:
-            events = evaluate_hysteresis_control(db, gh, values)
+            events = evaluate_hysteresis_control(db, gh, values, z_id, p_id)
             db.commit()
 
         return {
             'greenhouse_id': gh.id,
+            'zone_id': z_id,
+            'plot_id': p_id,
             'fault_label': label,
             'values': values,
             'auto_pilot_enabled': state.auto_pilot_enabled,
@@ -296,13 +487,20 @@ def make_sim_router(get_user):
     @router.post('/api/sim/reset/{greenhouse_id}')
     def reset_sim_state(
         greenhouse_id: int,
+        zone_id: str = Query(default=''),
+        plot_id: str = Query(default=''),
         _client: str = Header(default='web', alias='x-agri-client'),
         user=Depends(get_user),
         db: Session = Depends(db_session),
     ):
         gh = _owned_greenhouse(greenhouse_id, user, db)
+        z_id, p_id, _ = resolve_zone_plot(db, gh, zone_id, plot_id)
         state = db.scalar(
-            select(SimulationState).where(SimulationState.greenhouse_id == greenhouse_id)
+            select(SimulationState).where(
+                SimulationState.greenhouse_id == greenhouse_id,
+                SimulationState.zone_id == z_id,
+                SimulationState.plot_id == p_id,
+            )
         )
         if state is not None:
             state.current_day = 0
@@ -310,13 +508,18 @@ def make_sim_router(get_user):
             state.height_cm = 4.0
             state.health_score = 100
             state.last_narrative = None
-        db.query(SimulationRun).filter(SimulationRun.greenhouse_id == greenhouse_id).delete()
-        acts = ensure_virtual_actuators(db, gh.id)
-        for kind, act in acts.items():
-            act.state = 'CLOSE' if kind == 'roof' else 'OFF'
-        reset_env_runtime(greenhouse_id)
+        db.query(SimulationRun).filter(
+            SimulationRun.greenhouse_id == greenhouse_id,
+            SimulationRun.zone_id == z_id,
+            SimulationRun.plot_id == p_id,
+        ).delete()
+        if gh.is_simulator:
+            acts = ensure_plot_actuators(db, gh.id, z_id, p_id)
+            for kind, act in acts.items():
+                act.state = 'CLOSE' if kind == 'roof' else 'OFF'
+        reset_env_runtime(greenhouse_id, z_id, p_id)
         db.commit()
-        return {'status': 'reset', 'greenhouse_id': greenhouse_id}
+        return {'status': 'reset', 'greenhouse_id': greenhouse_id, 'zone_id': z_id, 'plot_id': p_id}
 
     @router.post('/api/sim/step')
     def step_simulation(
@@ -326,12 +529,13 @@ def make_sim_router(get_user):
         db: Session = Depends(db_session),
     ):
         gh = _owned_greenhouse(body.greenhouse_id, user, db)
-        state = get_or_create_sim_state(db, gh.id, body.batch_id)
+        z_id, p_id, plot_crop = resolve_zone_plot(db, gh, body.zone_id, body.plot_id)
+        state = get_or_create_sim_state(db, gh.id, z_id, p_id, body.batch_id)
 
         next_day = state.current_day + 1
         prev_stage = state.stage
 
-        env_summary = consume_daily_env_summary(db, gh)
+        env_summary = consume_daily_env_summary(db, gh, z_id, p_id)
         in_range_pct = body.in_range_pct if body.in_range_pct is not None else env_summary['in_range_pct']
         heat_shock = body.heat_shock if body.heat_shock is not None else env_summary['heat_shock']
         dry_soil = body.dry_soil if body.dry_soil is not None else env_summary['dry_soil']
@@ -348,7 +552,7 @@ def make_sim_router(get_user):
             prev_stage=prev_stage,
             health_score=state.health_score,
             height_cm=state.height_cm,
-            crop=gh.crop or 'lettuce',
+            crop=plot_crop,
             in_range_pct=in_range_pct,
             heat_shock=heat_shock,
             dry_soil=dry_soil,
@@ -368,18 +572,29 @@ def make_sim_router(get_user):
 
         batch_id = body.batch_id or state.batch_id
         batch = (
-            db.scalar(select(PlantingBatch).where(PlantingBatch.id == batch_id, PlantingBatch.greenhouse_id == gh.id))
+            db.scalar(
+                select(PlantingBatch).where(
+                    PlantingBatch.id == batch_id,
+                    PlantingBatch.greenhouse_id == gh.id,
+                )
+            )
             if batch_id
             else db.scalar(
                 select(PlantingBatch)
-                .where(PlantingBatch.greenhouse_id == gh.id)
+                .where(
+                    PlantingBatch.greenhouse_id == gh.id,
+                    PlantingBatch.zone_id == z_id,
+                    PlantingBatch.plot_id == p_id,
+                )
                 .order_by(PlantingBatch.id.desc())
             )
         )
         if batch is None:
             batch = PlantingBatch(
                 greenhouse_id=gh.id,
-                crop=gh.crop or 'lettuce',
+                crop=plot_crop,
+                zone_id=z_id,
+                plot_id=p_id,
                 planted_on=date.today(),
                 stage=sim_out.stage,
             )
@@ -389,13 +604,14 @@ def make_sim_router(get_user):
             batch.stage = sim_out.stage
 
         state.batch_id = batch.id
+        checkin_condition_1_to_5 = max(1, min(5, round(new_health / 20)))
         db.add(
             GrowthCheckin(
                 batch_id=batch.id,
                 checked_on=batch.planted_on + timedelta(days=next_day),
                 sample_count=3,
                 height_cm=new_height,
-                health_score=new_health,
+                health_score=checkin_condition_1_to_5,
             )
         )
 
@@ -403,6 +619,8 @@ def make_sim_router(get_user):
         db.add(
             SimulationRun(
                 greenhouse_id=gh.id,
+                zone_id=z_id,
+                plot_id=p_id,
                 batch_id=batch.id,
                 sim_day=next_day,
                 stage=sim_out.stage,
@@ -420,14 +638,22 @@ def make_sim_router(get_user):
         applied_thresholds = []
         if sim_out.recommended_thresholds:
             applied_thresholds = apply_llm_thresholds(
-                db, gh, sim_out.recommended_thresholds, source='sim_llm'
+                db,
+                gh,
+                sim_out.recommended_thresholds,
+                source='sim_llm',
+                zone_id=z_id,
+                plot_id=p_id,
             )
             if state.auto_pilot_enabled:
-                evaluate_hysteresis_control(db, gh)
+                evaluate_hysteresis_control(db, gh, None, z_id, p_id)
                 db.commit()
 
         return {
             'greenhouse_id': gh.id,
+            'zone_id': z_id,
+            'plot_id': p_id,
+            'crop': plot_crop,
             'day': next_day,
             'prev_stage': prev_stage,
             'stage': sim_out.stage,
@@ -441,14 +667,25 @@ def make_sim_router(get_user):
             'used_fallback': used_fallback,
         }
 
-    def _ingest_dynamic_payload(db: Session, gh: Greenhouse, readings: dict[str, float]) -> dict:
+    def _ingest_dynamic_payload(
+        db: Session,
+        gh: Greenhouse,
+        zone_id: str,
+        plot_id: str,
+        readings: dict[str, float],
+    ) -> dict:
+        z_id, p_id, plot_crop = resolve_zone_plot(db, gh, zone_id, plot_id)
         results = []
         for metric_key, value in readings.items():
-            reg, newly_discovered = register_or_discover_sensor(db, gh, metric_key, float(value))
+            reg, newly_discovered = register_or_discover_sensor(
+                db, gh, z_id, p_id, metric_key, float(value), crop_hint=plot_crop
+            )
             if reg is not None:
                 results.append(
                     {
                         'metric_key': reg.metric_key,
+                        'zone_id': z_id,
+                        'plot_id': p_id,
                         'display_name': reg.display_name,
                         'unit': reg.unit,
                         'category': reg.category,
@@ -466,6 +703,8 @@ def make_sim_router(get_user):
                 results.append(
                     {
                         'metric_key': metric_key,
+                        'zone_id': z_id,
+                        'plot_id': p_id,
                         'display_name': meta['display_name'],
                         'unit': meta['unit'],
                         'category': meta['category'],
@@ -478,12 +717,18 @@ def make_sim_router(get_user):
                         'value': float(value),
                     }
                 )
-        state = get_or_create_sim_state(db, gh.id)
+        state = get_or_create_sim_state(db, gh.id, z_id, p_id)
         events = []
         if state.auto_pilot_enabled:
-            events = evaluate_hysteresis_control(db, gh)
+            events = evaluate_hysteresis_control(db, gh, None, z_id, p_id)
         db.commit()
-        return {'greenhouse_id': gh.id, 'sensors': results, 'events': events}
+        return {
+            'greenhouse_id': gh.id,
+            'zone_id': z_id,
+            'plot_id': p_id,
+            'sensors': results,
+            'events': events,
+        }
 
     @router.post('/api/sensors/discover')
     def ingest_and_discover_sensors(
@@ -493,12 +738,14 @@ def make_sim_router(get_user):
         db: Session = Depends(db_session),
     ):
         gh = _owned_greenhouse(body.greenhouse_id, user, db)
-        return _ingest_dynamic_payload(db, gh, body.readings)
+        return _ingest_dynamic_payload(db, gh, body.zone_id, body.plot_id, body.readings)
 
     @router.post('/api/greenhouses/{greenhouse_id}/telemetry/dynamic')
     def ingest_greenhouse_dynamic_telemetry(
         greenhouse_id: int,
         readings: dict[str, float],
+        zone_id: str = Query(default=''),
+        plot_id: str = Query(default=''),
         _client: str = Header(default='web', alias='x-agri-client'),
         user=Depends(get_user),
         db: Session = Depends(db_session),
@@ -506,20 +753,42 @@ def make_sim_router(get_user):
         if not readings:
             raise HTTPException(422, 'Readings dictionary cannot be empty')
         gh = _owned_greenhouse(greenhouse_id, user, db)
-        return _ingest_dynamic_payload(db, gh, readings)
+        return _ingest_dynamic_payload(db, gh, zone_id, plot_id, readings)
 
     @router.get('/api/greenhouses/{greenhouse_id}/sensors/live')
     def get_live_dynamic_sensors(
         greenhouse_id: int,
+        zone_id: str = Query(default=''),
+        plot_id: str = Query(default=''),
         user=Depends(get_user),
         db: Session = Depends(db_session),
     ):
         gh = _owned_greenhouse(greenhouse_id, user, db)
         mode = 'dummy' if gh.is_simulator else 'real'
         add_missing_default_profiles(db, gh.id, mode)
-        state = get_or_create_sim_state(db, gh.id)
-        actuators = ensure_virtual_actuators(db, gh.id)
-        rt = get_or_init_env(db, gh)
+
+        # Greenhouse-wide summary mode (used by main Overview page when no specific plot is requested)
+        is_overview_summary = not zone_id.strip() and not plot_id.strip()
+        try:
+            z_id, p_id, plot_crop = resolve_zone_plot(db, gh, zone_id, plot_id)
+            waiting_for_node = False
+        except HTTPException as exc:
+            if exc.status_code == 409:
+                z_id, p_id, plot_crop = '', '', gh.crop or ''
+                waiting_for_node = True
+            else:
+                raise
+
+        if not waiting_for_node and z_id and p_id:
+            actuators = ensure_plot_actuators(db, gh.id, z_id, p_id)
+        else:
+            actuators = ensure_virtual_actuators(db, gh.id)
+
+        state = (
+            get_or_create_sim_state(db, gh.id, z_id, p_id)
+            if (z_id and p_id)
+            else None
+        )
         db.commit()
 
         profiles = {
@@ -531,94 +800,180 @@ def make_sim_router(get_user):
                 )
             ).all()
         }
+        overrides = load_plot_overrides(db, gh.id)
 
-        recent_ai_metrics = set(
-            db.scalars(
-                select(Alert.metric)
-                .where(
-                    Alert.greenhouse_id == gh.id,
-                    Alert.source.in_(('sim_llm', 'assistant', 'llm')),
+        ai_alert_q = select(Alert.metric).where(
+            Alert.greenhouse_id == gh.id,
+            Alert.source.in_(('sim_llm', 'assistant', 'llm')),
+        )
+        if not is_overview_summary and z_id and p_id:
+            ai_alert_q = ai_alert_q.where(
+                or_(
+                    Alert.zone_id.is_(None),
+                    (Alert.zone_id == z_id) & (Alert.plot_id == p_id),
                 )
-                .order_by(Alert.id.desc())
-                .limit(15)
-            ).all()
+            )
+        recent_ai_metrics = set(
+            db.scalars(ai_alert_q.order_by(Alert.id.desc()).limit(15)).all()
         )
 
+        def _is_ai_updated(m_key: str) -> bool:
+            ovr = overrides.get((z_id, p_id, m_key))
+            if ovr is not None and ovr.source in ('sim_llm', 'assistant', 'llm'):
+                return True
+            return m_key in recent_ai_metrics
+
         sensors = []
-        # 1. Core sensors
-        for key, meta in CORE_SENSOR_META.items():
-            prof = profiles.get(key)
-            val = rt.values.get(key, meta['default_val'])
-            sensors.append(
-                {
-                    'metric_key': key,
-                    'display_name': meta['display_name'],
-                    'unit': meta['unit'],
-                    'category': meta['category'],
-                    'icon': meta['icon'],
-                    'min_threshold': prof.warning_min if prof else None,
-                    'max_threshold': prof.warning_max if prof else None,
-                    'mapped_actuator': meta['mapped_actuator'],
-                    'auto_discovered': False,
-                    'ai_updated_threshold': key in recent_ai_metrics,
-                    'value': val,
-                    'recorded_at': rt.updated_at.isoformat(),
-                }
-            )
-
-        # 2. Auto-discovered dynamic sensors
-        regs = db.scalars(
-            select(SensorRegistry)
-            .where(SensorRegistry.greenhouse_id == gh.id)
-            .order_by(SensorRegistry.id.asc())
-        ).all()
-
-        for reg in regs:
-            if reg.metric_key in CORE_SENSOR_META:
-                continue
-            latest = db.scalar(
-                select(DynamicSensorReading)
-                .where(
-                    DynamicSensorReading.greenhouse_id == gh.id,
-                    DynamicSensorReading.metric_key == reg.metric_key,
+        if not waiting_for_node and z_id and p_id:
+            rt = get_or_init_env(db, gh, z_id, p_id)
+            for key, meta in CORE_SENSOR_META.items():
+                prof = effective_profile(profiles, overrides, z_id, p_id, key)
+                val = rt.values.get(key, meta['default_val'] if gh.is_simulator else None)
+                sensors.append(
+                    {
+                        'metric_key': key,
+                        'zone_id': z_id,
+                        'plot_id': p_id,
+                        'display_name': meta['display_name'],
+                        'unit': meta['unit'],
+                        'category': meta['category'],
+                        'icon': meta['icon'],
+                        'min_threshold': prof.warning_min if prof else None,
+                        'max_threshold': prof.warning_max if prof else None,
+                        'mapped_actuator': meta['mapped_actuator'],
+                        'auto_discovered': False,
+                        'ai_updated_threshold': _is_ai_updated(key),
+                        'value': val,
+                        'recorded_at': rt.updated_at.isoformat(),
+                    }
                 )
-                .order_by(DynamicSensorReading.recorded_at.desc(), DynamicSensorReading.id.desc())
-                .limit(1)
-            )
-            prof = profiles.get(reg.metric_key)
-            min_t = prof.warning_min if (prof and prof.warning_min is not None) else reg.min_threshold
-            max_t = prof.warning_max if (prof and prof.warning_max is not None) else reg.max_threshold
-            val = rt.values.get(reg.metric_key, latest.value if latest else None)
-            sensors.append(
-                {
-                    'metric_key': reg.metric_key,
-                    'display_name': reg.display_name,
-                    'unit': reg.unit,
-                    'category': reg.category,
-                    'icon': reg.icon,
-                    'min_threshold': min_t,
-                    'max_threshold': max_t,
-                    'mapped_actuator': reg.mapped_actuator,
-                    'auto_discovered': reg.auto_discovered,
-                    'ai_updated_threshold': reg.metric_key in recent_ai_metrics,
-                    'value': val,
-                    'recorded_at': latest.recorded_at.isoformat() if latest else rt.updated_at.isoformat(),
-                }
-            )
 
-        logs = db.scalars(
-            select(Alert)
-            .where(
-                Alert.greenhouse_id == gh.id,
-                Alert.source.in_(('auto_ctrl', 'sim_llm', 'assistant', 'llm')),
+            if is_overview_summary:
+                # Aggregate dynamic sensors across all plots in this greenhouse for Overview cards
+                all_regs = db.scalars(
+                    select(SensorRegistry)
+                    .where(SensorRegistry.greenhouse_id == gh.id)
+                    .order_by(SensorRegistry.id.asc())
+                ).all()
+                grouped: dict[str, list[SensorRegistry]] = {}
+                for r in all_regs:
+                    if r.metric_key not in CORE_SENSOR_META:
+                        grouped.setdefault(r.metric_key, []).append(r)
+
+                for m_key, reg_list in grouped.items():
+                    rep = reg_list[0]
+                    vals = []
+                    latest_ts = None
+                    locations = []
+                    for r in reg_list:
+                        locations.append(f'{r.zone_id}/{r.plot_id}')
+                        ld = db.scalar(
+                            select(DynamicSensorReading)
+                            .where(
+                                DynamicSensorReading.greenhouse_id == gh.id,
+                                DynamicSensorReading.zone_id == r.zone_id,
+                                DynamicSensorReading.plot_id == r.plot_id,
+                                DynamicSensorReading.metric_key == m_key,
+                            )
+                            .order_by(DynamicSensorReading.recorded_at.desc(), DynamicSensorReading.id.desc())
+                            .limit(1)
+                        )
+                        if ld is not None:
+                            vals.append(ld.value)
+                            if latest_ts is None or ld.recorded_at > latest_ts:
+                                latest_ts = ld.recorded_at
+                    prof = effective_profile(profiles, overrides, rep.zone_id, rep.plot_id, m_key)
+                    min_t = prof.warning_min if (prof and prof.warning_min is not None) else rep.min_threshold
+                    max_t = prof.warning_max if (prof and prof.warning_max is not None) else rep.max_threshold
+                    avg_val = round(sum(vals) / len(vals), 2) if vals else None
+                    sensors.append(
+                        {
+                            'metric_key': m_key,
+                            'zone_id': rep.zone_id,
+                            'plot_id': rep.plot_id,
+                            'locations': locations,
+                            'display_name': rep.display_name,
+                            'unit': rep.unit,
+                            'category': rep.category,
+                            'icon': rep.icon,
+                            'min_threshold': min_t,
+                            'max_threshold': max_t,
+                            'mapped_actuator': rep.mapped_actuator,
+                            'auto_discovered': True,
+                            'ai_updated_threshold': _is_ai_updated(m_key),
+                            'value': avg_val,
+                            'recorded_at': latest_ts.isoformat() if latest_ts else rt.updated_at.isoformat(),
+                        }
+                    )
+            else:
+                # Strict single (zone_id, plot_id) mode
+                regs = db.scalars(
+                    select(SensorRegistry)
+                    .where(
+                        SensorRegistry.greenhouse_id == gh.id,
+                        SensorRegistry.zone_id == z_id,
+                        SensorRegistry.plot_id == p_id,
+                    )
+                    .order_by(SensorRegistry.id.asc())
+                ).all()
+                for reg in regs:
+                    if reg.metric_key in CORE_SENSOR_META:
+                        continue
+                    latest = db.scalar(
+                        select(DynamicSensorReading)
+                        .where(
+                            DynamicSensorReading.greenhouse_id == gh.id,
+                            DynamicSensorReading.zone_id == z_id,
+                            DynamicSensorReading.plot_id == p_id,
+                            DynamicSensorReading.metric_key == reg.metric_key,
+                        )
+                        .order_by(DynamicSensorReading.recorded_at.desc(), DynamicSensorReading.id.desc())
+                        .limit(1)
+                    )
+                    prof = effective_profile(profiles, overrides, z_id, p_id, reg.metric_key)
+                    min_t = prof.warning_min if (prof and prof.warning_min is not None) else reg.min_threshold
+                    max_t = prof.warning_max if (prof and prof.warning_max is not None) else reg.max_threshold
+                    val = rt.values.get(reg.metric_key, latest.value if latest else None)
+                    sensors.append(
+                        {
+                            'metric_key': reg.metric_key,
+                            'zone_id': z_id,
+                            'plot_id': p_id,
+                            'display_name': reg.display_name,
+                            'unit': reg.unit,
+                            'category': reg.category,
+                            'icon': reg.icon,
+                            'min_threshold': min_t,
+                            'max_threshold': max_t,
+                            'mapped_actuator': reg.mapped_actuator,
+                            'auto_discovered': reg.auto_discovered,
+                            'ai_updated_threshold': _is_ai_updated(reg.metric_key),
+                            'value': val,
+                            'recorded_at': latest.recorded_at.isoformat() if latest else rt.updated_at.isoformat(),
+                        }
+                    )
+
+        log_query = select(Alert).where(
+            Alert.greenhouse_id == gh.id,
+            Alert.source.in_(('auto_ctrl', 'sim_llm', 'assistant', 'llm')),
+        )
+        if not is_overview_summary and z_id and p_id:
+            log_query = log_query.where(
+                or_(
+                    Alert.zone_id.is_(None),
+                    (Alert.zone_id == z_id) & (Alert.plot_id == p_id),
+                )
             )
-            .order_by(Alert.id.desc())
-            .limit(14)
-        ).all()
+        logs = db.scalars(log_query.order_by(Alert.id.desc()).limit(14)).all()
 
         return {
             'greenhouse_id': gh.id,
-            'auto_pilot_enabled': state.auto_pilot_enabled,
+            'is_simulator': gh.is_simulator,
+            'waiting_for_node': waiting_for_node,
+            'zone_id': z_id,
+            'plot_id': p_id,
+            'crop': plot_crop,
+            'auto_pilot_enabled': state.auto_pilot_enabled if state else False,
             'sensors': sensors,
             'actuators': [
                 {
@@ -634,6 +989,8 @@ def make_sim_router(get_user):
                     'id': a.id,
                     'source': a.source,
                     'metric': a.metric,
+                    'zone_id': a.zone_id,
+                    'plot_id': a.plot_id,
                     'message': a.message,
                     'at': a.last_seen_at.isoformat(),
                 }

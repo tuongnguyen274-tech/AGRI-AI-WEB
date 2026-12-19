@@ -8,6 +8,7 @@ from database import Greenhouse, Zone, Plot, IoTDevice, SensorQualityEvent, Real
 from dummy_database import GatewayReading
 from gateway import GatewayConfig, METRICS, profile_for, evaluate, describe_threshold
 from operations import Alert
+from sim_models import SensorRegistry, DynamicSensorReading
 
 RECOMMENDATIONS = {
     'air_temperature': ('Check ventilation, shading or cooling', 'Check heating or protection from cold'),
@@ -67,6 +68,22 @@ def make_health_router(get_user):
                     seen.add(key)
                     observations.append((z.external_id,p.external_id,r.metric,r.value,r.quality,r.recorded_at,
                                          r.provenance,r.unit))
+        # Append AI auto-discovered sensors with their actual (zone_id, plot_id)
+        dyn_regs=db.scalars(select(SensorRegistry).where(SensorRegistry.greenhouse_id==greenhouse_id).order_by(SensorRegistry.id.asc())).all()
+        for reg in dyn_regs:
+            if reg.metric_key in METRICS:continue
+            latest_dyn=db.scalar(select(DynamicSensorReading).where(
+                DynamicSensorReading.greenhouse_id==greenhouse_id,
+                DynamicSensorReading.zone_id==reg.zone_id,
+                DynamicSensorReading.plot_id==reg.plot_id,
+                DynamicSensorReading.metric_key==reg.metric_key)
+                .order_by(DynamicSensorReading.recorded_at.desc(),DynamicSensorReading.id.desc()).limit(1))
+            if latest_dyn is not None:
+                z_lbl=reg.zone_id or 'greenhouse'
+                p_lbl=reg.plot_id or 'auto-discovered'
+                if not any(o[0]==z_lbl and o[1]==p_lbl and o[2]==reg.metric_key for o in observations):
+                    observations.append((z_lbl,p_lbl,reg.metric_key,latest_dyn.value,'OK',
+                                         latest_dyn.recorded_at,'AI_DISCOVERED',reg.unit))
         readings=[]
         for zone,plot,metric,value,quality,stamp,source,unit in observations:
             stamp=stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp

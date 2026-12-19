@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
-from database import User, AuthSession, Greenhouse, IoTDevice, RealTelemetryDisplayConfig, DevicePairing, Zone, Plot, PlotMeasurement, SensorQualityEvent, db_session, init_db
+from database import User, AuthSession, Greenhouse, IoTDevice, RealTelemetryDisplayConfig, DevicePairing, Zone, Plot, PlotMeasurement, SensorQualityEvent, db_session, init_db, engine
 from telemetry import Telemetry, save_telemetry
 from dummy_database import DummyReading, DummyLayout, create_demo_reading, build_dummy_zones
 from sensor_database import SensorReading
@@ -23,8 +23,16 @@ from operations_service import apply_feedback
 from virtual_devices import VirtualActuator, VirtualAction, make_virtual_router
 from vision_api import VisionScan, make_vision_router
 from assistant_api import make_assistant_router
-from sim_models import SimulationState, SimulationRun, SensorRegistry, DynamicSensorReading
-from sim_api import make_sim_router
+from sim_models import (
+    SimulationState,
+    SimulationRun,
+    SensorRegistry,
+    DynamicSensorReading,
+    PlotThresholdOverride,
+    PlotActuatorState,
+    ensure_sim_zone_plot_schema,
+)
+from sim_api import make_sim_router, register_or_discover_sensor
 from auto_control_service import start_auto_control_background_loop
 from edge_vision_api import make_edge_vision_router
 
@@ -38,6 +46,7 @@ SENSOR_MODE = os.getenv('SENSOR_MODE', 'dummy').strip().lower()
 if SENSOR_MODE not in ('dummy', 'real'):
     raise RuntimeError('SENSOR_MODE must be dummy or real')
 init_db()
+ensure_sim_zone_plot_schema(engine)
 app = FastAPI(title='AGRI-AI Starter', docs_url='/api/docs' if not secure_cookie else None, redoc_url=None)
 
 class AuthInput(BaseModel):
@@ -143,7 +152,7 @@ def check_greenhouse_mode(g, mode=None):
 async def security_headers(request:Request, call_next):
     if request.url.path.startswith('/api/') and request.method in ('POST','PUT','PATCH','DELETE'):
         # Custom header + same-origin policy prevents cross-site HTML-form CSRF.
-        if not (request.url.path in ('/api/device/ingest', '/api/device/telemetry', '/api/device/command-feedback', '/api/device/state-report', '/api/device/adapter-event') and request.headers.get('x-device-key')) and request.headers.get('x-agri-client') != 'web':
+        if not (request.url.path in ('/api/device/ingest', '/api/device/telemetry', '/api/device/telemetry-dynamic', '/api/device/command-feedback', '/api/device/state-report', '/api/device/adapter-event') and request.headers.get('x-device-key')) and request.headers.get('x-agri-client') != 'web':
             return Response('Missing request header',status_code=403)
 
         origin = request.headers.get('origin')
@@ -390,6 +399,11 @@ def device_ingest(body:IngestInput,request:Request,db:Session=Depends(db_session
     db.commit()
     return {'ok':True,'greenhouse_id':device.greenhouse_id,'measurements_saved':count}
 
+class DeviceDynamicTelemetryInput(BaseModel):
+    zone_id: str = Field(min_length=1, max_length=80, pattern=r'^[A-Za-z0-9_-]+$')
+    plot_id: str = Field(min_length=1, max_length=80, pattern=r'^[A-Za-z0-9_-]+$')
+    metrics: dict[str, float] = Field(min_length=1, max_length=24)
+
 @app.post('/api/device/telemetry')
 def device_telemetry(body:Telemetry, request:Request, db:Session=Depends(db_session)):
     key=request.headers.get('x-device-key','')
@@ -398,6 +412,29 @@ def device_telemetry(body:Telemetry, request:Request, db:Session=Depends(db_sess
     if device is None: raise HTTPException(401,'Unknown device key')
     check_greenhouse_mode(db.get(Greenhouse,device.greenhouse_id),'real')
     return save_telemetry(db,device,body)
+
+@app.post('/api/device/telemetry-dynamic')
+def device_telemetry_dynamic(body:DeviceDynamicTelemetryInput, request:Request, db:Session=Depends(db_session)):
+    key=request.headers.get('x-device-key','')
+    if len(key)<32: raise HTTPException(401,'Missing device key')
+    device=db.scalar(select(IoTDevice).where(IoTDevice.token_hash==token_digest(key)))
+    if device is None: raise HTTPException(401,'Unknown device key')
+    gh=db.get(Greenhouse,device.greenhouse_id)
+    check_greenhouse_mode(gh,'real')
+    zone=db.scalar(select(Zone).where(Zone.greenhouse_id==gh.id,Zone.external_id==body.zone_id))
+    if zone is None:
+        zone=Zone(greenhouse_id=gh.id,external_id=body.zone_id,name=body.zone_id)
+        db.add(zone);db.flush()
+    plot=db.scalar(select(Plot).where(Plot.zone_id==zone.id,Plot.external_id==body.plot_id))
+    if plot is None:
+        plot=Plot(zone_id=zone.id,external_id=body.plot_id,name=body.plot_id)
+        db.add(plot);db.flush()
+    discovered=[]
+    for m_key,val in body.metrics.items():
+        reg,is_new=register_or_discover_sensor(db,gh,body.zone_id,body.plot_id,m_key,float(val),device=device)
+        discovered.append({'metric_key':m_key,'newly_discovered':is_new,'unit':reg.unit if reg else ''})
+    db.commit()
+    return {'ok':True,'greenhouse_id':gh.id,'zone_id':body.zone_id,'plot_id':body.plot_id,'sensors':discovered}
 
 # Presentation-only freshness settings; not a device-heartbeat or broker timeout.
 DEFAULT_REAL_FRESHNESS_SECONDS = 45

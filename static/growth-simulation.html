@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Plant Growth | AGRI-AI</title>
-  <link rel="stylesheet" href="/styles.css?v=0.11.5">
+  <link rel="stylesheet" href="/styles.css?v=0.13.3">
   <script defer src="/js/common.js?v=20261207-bell-removed-3"></script>
   <script defer src="/js/growth.js?v=0.11.9"></script>
-  <script defer src="/js/ai_sim_ui.js?v=0.13.0"></script>
+  <script defer src="/js/ai_sim_ui.js?v=0.13.3"></script>
 </head>
 <body>
   <div id="site-header"></div>
@@ -33,6 +33,21 @@
           <input type="checkbox" id="autopilot-toggle">
           <span id="autopilot-mode-text">Auto-Pilot: TẮT</span>
         </label>
+      </div>
+
+      <div class="custom-sensor-bar" style="margin:12px 0;background:#eef7e3;border:1px solid #c9e2a8;justify-content:space-between">
+        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+          <strong>📍 Vị trí Mô phỏng &amp; Gắn cảm biến:</strong>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600">
+            Zone
+            <select id="ai-sim-zone" style="padding:6px 10px;border-radius:8px;border:1px solid #b8cfa0;background:#fff"></select>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600">
+            Plot
+            <select id="ai-sim-plot" style="padding:6px 10px;border-radius:8px;border:1px solid #b8cfa0;background:#fff"></select>
+          </label>
+        </div>
+        <span id="ai-sim-plot-badge" class="badge" style="background:#dff4c5;color:#275208">Đang tải Zone/Plot…</span>
       </div>
 
       <div class="ai-sim-kpis">

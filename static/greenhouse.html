@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Greenhouse overview | AGRI-AI</title>
-  <link rel="stylesheet" href="/styles.css?v=0.12.4-ai-merge">
+  <link rel="stylesheet" href="/styles.css?v=0.13.3">
   <script src="/js/common.js?v=20261207-bell-removed-3" defer></script>
-  <script src="/js/greenhouse.js?v=0.12.4-ai-merge" defer></script>
-  <script defer src="/js/gateway_ui.js?v=0.11.4"></script>
+  <script src="/js/greenhouse.js?v=0.13.3" defer></script>
+  <script defer src="/js/gateway_ui.js?v=0.13.2"></script>
 </head>
 <body data-page="greenhouse">
   <div id="site-header"></div>
@@ -33,7 +33,7 @@
     </section>
     <section class="card" style="margin-bottom:18px"><h3>Greenhouse floor plan</h3><p class="muted">Select a plot to view its sensors.</p><div id="device-status" class="muted">Loading devices…</div><p id="floor-color-explanation" class="muted" role="note"></p><div class="floor-legend"><span><i class="legend-dot floor-green"></i> Healthy</span><span><i class="legend-dot floor-yellow"></i> Warning</span><span><i class="legend-dot floor-red"></i> Critical</span><span><i class="legend-dot floor-gray"></i> Unused / unavailable</span></div><div id="zone-layout" class="zone-layout"></div><button id="create-pairing" class="btn" type="button">Generate device pairing code</button><p id="pairing-result" class="muted" style="overflow-wrap:anywhere"></p></section>
     <dialog id="plot-analytics" class="analytics-dialog"><form method="dialog"><button class="analytics-close" aria-label="Close">✕</button></form><h3 id="analytics-title">Plot</h3><p id="analytics-info" class="muted"></p><div id="analytics-readings" class="analytics-readings"></div></dialog>
-    <div class="overviewgrid">
+    <div id="overview-sensor-grid" class="overviewgrid">
       <div class="card overview-sensor-card" data-metric="air_temperature"><div class="tiny">🌡️ Air temperature</div><div class="metric">—</div><div class="tiny sensor-source">No data available</div></div>
       <div class="card overview-sensor-card" data-metric="air_humidity"><div class="tiny">💧 Air humidity</div><div class="metric">—</div><div class="tiny sensor-source">No data available</div></div>
       <div class="card overview-sensor-card" data-metric="soil_moisture"><div class="tiny">🌱 Soil moisture</div><div class="metric">—</div><div class="tiny sensor-source">No data available</div></div>

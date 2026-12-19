@@ -181,28 +181,36 @@ Agri.ready.then(async function startGatewayControls(user) {
       if (allOption) allOption.closest('label').hidden = true;
     }
 
-    // Build a threshold row for each sensor.
-    for (const sensor of SENSORS) {
+    let activeThresholdSensors = [...SENSORS];
+
+    function appendThresholdRow(sensor, isDynamic = false) {
+      if (container.querySelector(`[data-tmetric="${CSS.escape(sensor.key)}"]`)) return;
       const row = document.createElement('div');
       row.className = 'threshold-row';
       const inputs = THRESHOLD_FIELDS.map(field => `
         <label>${field.label}
           <input type="number" step="any"
-            data-tmetric="${sensor.key}"
+            data-tmetric="${escape(sensor.key)}"
             data-tfield="${field.key}" placeholder="unset">
         </label>
       `).join('');
 
+      const badge = isDynamic ? ' <span class="ai-chip auto-added">🧠 AI Auto-Added</span>' : '';
       row.innerHTML = `
-        <strong>${escape(sensor.name)} <small>${escape(sensor.unit)}</small></strong>
+        <strong>${escape(sensor.name)} <small>${escape(sensor.unit || '')}</small>${badge}</strong>
         ${inputs}
       `;
       container.append(row);
     }
 
+    // Build a threshold row for each built-in sensor.
+    for (const sensor of SENSORS) {
+      appendThresholdRow(sensor, false);
+    }
+
     function thresholdInput(sensorKey, fieldKey) {
       return container.querySelector(
-        `[data-tmetric="${sensorKey}"][data-tfield="${fieldKey}"]`
+        `[data-tmetric="${CSS.escape(sensorKey)}"][data-tfield="${fieldKey}"]`
       );
     }
 
@@ -212,10 +220,21 @@ Agri.ready.then(async function startGatewayControls(user) {
           apiPath(`/thresholds?mode=${modeSelect.value}`)
         );
 
-        for (const sensor of SENSORS) {
+        const dynList = Array.isArray(config.dynamic_sensors) ? config.dynamic_sensors : [];
+        activeThresholdSensors = [...SENSORS];
+        for (const dyn of dynList) {
+          if (!activeThresholdSensors.some(s => s.key === dyn.key)) {
+            activeThresholdSensors.push(dyn);
+            appendThresholdRow(dyn, true);
+          }
+        }
+
+        for (const sensor of activeThresholdSensors) {
           for (const field of THRESHOLD_FIELDS) {
-            thresholdInput(sensor.key, field.key).value =
-              config.metrics[sensor.key]?.[field.key] ?? '';
+            const inp = thresholdInput(sensor.key, field.key);
+            if (inp) {
+              inp.value = config.metrics[sensor.key]?.[field.key] ?? '';
+            }
           }
         }
 
@@ -228,7 +247,7 @@ Agri.ready.then(async function startGatewayControls(user) {
     async function saveThresholds() {
       try {
         const metrics = {};
-        for (const sensor of SENSORS) {
+        for (const sensor of activeThresholdSensors) {
           const limits = {};
           for (const field of THRESHOLD_FIELDS) {
             const text = thresholdInput(sensor.key, field.key).value.trim();

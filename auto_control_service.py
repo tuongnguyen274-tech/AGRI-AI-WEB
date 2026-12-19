@@ -1,8 +1,4 @@
-"""Closed-Loop Hysteresis Controller & background loop (Người 1 - auto_control_service.py).
-
-Separates fast reactive actuation (every 3s in Python) from slow strategic
-decision-making (Gemini LLM updating thresholds per growth stage or chat).
-"""
+"""Zone/Plot-scoped Closed-Loop Hysteresis Controller (`auto_control_service.py`)."""
 import os
 import threading
 import time
@@ -15,23 +11,20 @@ from default_thresholds import add_missing_default_profiles
 from gateway import MonitoringProfile
 from operations import Alert
 from sim_env_service import (
-    ensure_virtual_actuators,
+    ensure_plot_actuators,
     get_or_init_env,
+    resolve_zone_plot,
     step_environment_physics,
 )
-from sim_models import SensorRegistry, SimulationState
-from virtual_devices import DEVICES as VIRTUAL_LABELS, VirtualAction, VirtualActuator
+from sim_models import (
+    PlotActuatorState,
+    SensorRegistry,
+    SimulationState,
+    effective_profile,
+    load_plot_overrides,
+)
+from virtual_devices import DEVICES as VIRTUAL_LABELS, VirtualAction
 
-
-ACTUATOR_ALIASES = {
-    'fan': 'fan',
-    'vent': 'roof',
-    'roof': 'roof',
-    'pump': 'pump',
-    'mist': 'pump',
-    'light': 'light',
-    'grow_light': 'light',
-}
 
 ACTUATOR_VI_NAMES = {
     'fan': 'Quạt thông gió',
@@ -41,7 +34,9 @@ ACTUATOR_VI_NAMES = {
 }
 
 
-def _collect_thresholds(db: Session, gh: Greenhouse) -> dict[str, tuple[float | None, float | None]]:
+def _collect_thresholds(
+    db: Session, gh: Greenhouse, zone_id: str = '', plot_id: str = ''
+) -> dict[str, tuple[float | None, float | None]]:
     mode = 'dummy' if gh.is_simulator else 'real'
     add_missing_default_profiles(db, gh.id, mode)
     db.flush()
@@ -52,13 +47,21 @@ def _collect_thresholds(db: Session, gh: Greenhouse) -> dict[str, tuple[float | 
             MonitoringProfile.mode == mode,
         )
     ).all()
-    bounds: dict[str, tuple[float | None, float | None]] = {
-        r.metric: (r.warning_min, r.warning_max) for r in rows
+    base_profiles = {r.metric: r for r in rows}
+    overrides = load_plot_overrides(db, gh.id)
+    all_metrics = set(base_profiles.keys()) | {
+        m for (z, p, m) in overrides if z == zone_id and p == plot_id
     }
+    bounds: dict[str, tuple[float | None, float | None]] = {}
+    for m in all_metrics:
+        eff = effective_profile(base_profiles, overrides, zone_id, plot_id, m)
+        if eff is not None:
+            bounds[m] = (eff.warning_min, eff.warning_max)
 
-    regs = db.scalars(
-        select(SensorRegistry).where(SensorRegistry.greenhouse_id == gh.id)
-    ).all()
+    q = select(SensorRegistry).where(SensorRegistry.greenhouse_id == gh.id)
+    if zone_id and plot_id:
+        q = q.where(SensorRegistry.zone_id == zone_id, SensorRegistry.plot_id == plot_id)
+    regs = db.scalars(q).all()
     for reg in regs:
         if reg.metric_key not in bounds or bounds[reg.metric_key] == (None, None):
             bounds[reg.metric_key] = (reg.min_threshold, reg.max_threshold)
@@ -68,7 +71,9 @@ def _collect_thresholds(db: Session, gh: Greenhouse) -> dict[str, tuple[float | 
 def _set_actuator(
     db: Session,
     gh: Greenhouse,
-    act: VirtualActuator,
+    zone_id: str,
+    plot_id: str,
+    act: PlotActuatorState,
     desired: str,
     metric: str,
     value: float,
@@ -83,12 +88,15 @@ def _set_actuator(
     act.updated_at = now
     db.add(VirtualAction(greenhouse_id=gh.id, kind=act.kind, action=desired, recorded_at=now))
 
-    msg = f'Auto-Control: {reason_vi}'[:500]
+    loc_tag = f' [{zone_id}/{plot_id}]' if (zone_id and plot_id) else ''
+    msg = f'Auto-Control{loc_tag}: {reason_vi}'[:500]
     db.add(
         Alert(
             greenhouse_id=gh.id,
+            zone_id=zone_id or None,
+            plot_id=plot_id or None,
             metric=metric,
-            fingerprint=f'auto-ctrl:{gh.id}:{act.kind}:{desired}',
+            fingerprint=f'auto-ctrl:{gh.id}:{zone_id}:{plot_id}:{act.kind}:{desired}',
             severity='info',
             value=round(float(value), 2),
             threshold=round(float(threshold_ref), 2),
@@ -105,6 +113,8 @@ def _set_actuator(
         'label': ACTUATOR_VI_NAMES.get(act.kind, VIRTUAL_LABELS.get(act.kind, act.kind)),
         'action': desired,
         'metric': metric,
+        'zone_id': zone_id,
+        'plot_id': plot_id,
         'value': round(float(value), 2),
         'message': msg,
     }
@@ -114,21 +124,28 @@ def evaluate_hysteresis_control(
     db: Session,
     gh: Greenhouse,
     values: dict[str, float] | None = None,
+    zone_id: str = '',
+    plot_id: str = '',
 ) -> list[dict]:
-    """Run one closed-loop Hysteresis check against current sensor values and thresholds."""
-    if values is None:
-        values = dict(get_or_init_env(db, gh).values)
+    """Run closed-loop Hysteresis check against sensor values of `(zone_id, plot_id)`."""
+    if not zone_id or not plot_id:
+        try:
+            zone_id, plot_id, _ = resolve_zone_plot(db, gh, zone_id, plot_id)
+        except Exception:
+            pass
 
-    actuators = ensure_virtual_actuators(db, gh.id)
-    bounds = _collect_thresholds(db, gh)
+    if values is None:
+        values = dict(get_or_init_env(db, gh, zone_id, plot_id).values)
+
+    actuators = ensure_plot_actuators(db, gh.id, zone_id, plot_id)
+    bounds = _collect_thresholds(db, gh, zone_id, plot_id)
     events: list[dict] = []
 
-    # --- 1. FAN & ROOF (Cooling / Dehumidifying / CO2 Venting) ---
+    # --- 1. FAN (Cooling / Dehumidifying / CO2 Venting) ---
     fan_trigger: tuple[str, float, float, str] | None = None
     fan_safe_to_stop = True
     fan_stop_note = ''
 
-    # Check air_temperature (upper bound cooling)
     t_val = values.get('air_temperature')
     t_min, t_max = bounds.get('air_temperature', (None, None))
     if t_val is not None and t_max is not None:
@@ -144,12 +161,10 @@ def evaluate_hysteresis_control(
             )
             fan_safe_to_stop = False
         elif t_val > safe_target:
-            # Inside hysteresis deadband: keep current ON state until <= safe_target
             fan_safe_to_stop = False
         else:
             fan_stop_note = f'Nhiệt độ đã ổn định về {t_val:.1f}°C (≤ {safe_target:.1f}°C) → Tự tắt Quạt'
 
-    # Check air_humidity (upper bound dehumidifying)
     h_val = values.get('air_humidity')
     h_min, h_max = bounds.get('air_humidity', (None, None))
     if h_val is not None and h_max is not None:
@@ -168,7 +183,6 @@ def evaluate_hysteresis_control(
         elif not fan_stop_note:
             fan_stop_note = f'Độ ẩm không khí đã ổn định ({h_val:.1f}% ≤ {safe_h:.1f}%) → Tự tắt Quạt'
 
-    # Check co2_ppm (upper bound venting if sensor discovered)
     co2_val = values.get('co2_ppm')
     c_min, c_max = bounds.get('co2_ppm', (None, None))
     if co2_val is not None and c_max is not None:
@@ -185,7 +199,7 @@ def evaluate_hysteresis_control(
             fan_safe_to_stop = False
 
     if fan_trigger is not None:
-        ev = _set_actuator(db, gh, actuators['fan'], 'ON', *fan_trigger)
+        ev = _set_actuator(db, gh, zone_id, plot_id, actuators['fan'], 'ON', *fan_trigger)
         if ev:
             events.append(ev)
     elif fan_safe_to_stop and actuators['fan'].state == 'ON':
@@ -194,6 +208,8 @@ def evaluate_hysteresis_control(
         ev = _set_actuator(
             db,
             gh,
+            zone_id,
+            plot_id,
             actuators['fan'],
             'OFF',
             'air_temperature',
@@ -215,6 +231,8 @@ def evaluate_hysteresis_control(
             ev = _set_actuator(
                 db,
                 gh,
+                zone_id,
+                plot_id,
                 actuators['pump'],
                 'ON',
                 'soil_moisture',
@@ -228,6 +246,8 @@ def evaluate_hysteresis_control(
             ev = _set_actuator(
                 db,
                 gh,
+                zone_id,
+                plot_id,
                 actuators['pump'],
                 'OFF',
                 'soil_moisture',
@@ -238,8 +258,12 @@ def evaluate_hysteresis_control(
             if ev:
                 events.append(ev)
 
-    # --- 3. GROW LIGHT (Supplemental lighting when bh1750_lx or light_lux < min) ---
-    light_metric = 'bh1750_lx' if 'bh1750_lx' in values and bounds.get('bh1750_lx', (None, None))[0] is not None else 'light_lux'
+    # --- 3. GROW LIGHT ---
+    light_metric = (
+        'bh1750_lx'
+        if 'bh1750_lx' in values and bounds.get('bh1750_lx', (None, None))[0] is not None
+        else 'light_lux'
+    )
     l_val = values.get(light_metric)
     l_min, l_max = bounds.get(light_metric, (None, None))
     if l_val is not None and l_min is not None:
@@ -249,6 +273,8 @@ def evaluate_hysteresis_control(
             ev = _set_actuator(
                 db,
                 gh,
+                zone_id,
+                plot_id,
                 actuators['light'],
                 'ON',
                 light_metric,
@@ -262,6 +288,8 @@ def evaluate_hysteresis_control(
             ev = _set_actuator(
                 db,
                 gh,
+                zone_id,
+                plot_id,
                 actuators['light'],
                 'OFF',
                 light_metric,
@@ -275,17 +303,28 @@ def evaluate_hysteresis_control(
     return events
 
 
-def run_autopilot_tick(db: Session, gh: Greenhouse) -> dict:
-    """Advance physics by 1 tick and run closed-loop hysteresis control if auto_pilot_enabled."""
-    values = step_environment_physics(db, gh)
-    state = db.scalar(select(SimulationState).where(SimulationState.greenhouse_id == gh.id))
+def run_autopilot_tick(
+    db: Session, gh: Greenhouse, zone_id: str = '', plot_id: str = ''
+) -> dict:
+    """Advance physics by 1 tick for `(zone_id, plot_id)` and run closed-loop hysteresis."""
+    z_id, p_id, _ = resolve_zone_plot(db, gh, zone_id, plot_id)
+    values = step_environment_physics(db, gh, z_id, p_id)
+    state = db.scalar(
+        select(SimulationState).where(
+            SimulationState.greenhouse_id == gh.id,
+            SimulationState.zone_id == z_id,
+            SimulationState.plot_id == p_id,
+        )
+    )
     auto_enabled = bool(state and state.auto_pilot_enabled)
     events: list[dict] = []
     if auto_enabled:
-        events = evaluate_hysteresis_control(db, gh, values)
+        events = evaluate_hysteresis_control(db, gh, values, z_id, p_id)
     db.commit()
     return {
         'greenhouse_id': gh.id,
+        'zone_id': z_id,
+        'plot_id': p_id,
         'auto_pilot_enabled': auto_enabled,
         'values': values,
         'events': events,
@@ -307,13 +346,12 @@ def _background_loop(interval_seconds: float = 3.0) -> None:
                 for st in active_states:
                     gh = db.get(Greenhouse, st.greenhouse_id)
                     if gh is not None:
-                        run_autopilot_tick(db, gh)
+                        run_autopilot_tick(db, gh, st.zone_id, st.plot_id)
         except Exception as exc:
             print('Auto-control background tick error:', repr(exc), flush=True)
 
 
 def start_auto_control_background_loop(interval_seconds: float = 3.0) -> None:
-    """Start the 3-second closed-loop daemon thread once per web process."""
     global _worker_started
     if os.getenv('DISABLE_AUTOPILOT_THREAD', '').strip() == '1':
         return

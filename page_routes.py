@@ -50,8 +50,11 @@ JAVASCRIPT_FILES = {
 }
 
 
+NO_CACHE_HEADERS = {"Cache-Control": "no-cache, must-revalidate"}
+
+
 def serve_html(filename: str):
-    return FileResponse(STATIC_DIR / filename)
+    return FileResponse(STATIC_DIR / filename, headers=NO_CACHE_HEADERS)
 
 
 @router.get("/")
@@ -90,11 +93,15 @@ def greenhouse_page(greenhouse_id: int, section: str):
 
 @router.get("/styles.css")
 def stylesheet():
-    return FileResponse(STATIC_DIR / "styles.css")
+    return FileResponse(STATIC_DIR / "styles.css", headers=NO_CACHE_HEADERS)
 
 
 @router.get("/js/{filename}")
 def javascript(filename: str):
     if filename not in JAVASCRIPT_FILES:
         raise HTTPException(404, "File not found")
-    return FileResponse(STATIC_DIR / "js" / filename, media_type="application/javascript")
+    return FileResponse(
+        STATIC_DIR / "js" / filename,
+        media_type="application/javascript",
+        headers=NO_CACHE_HEADERS,
+    )

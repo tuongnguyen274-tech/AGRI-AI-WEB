@@ -29,10 +29,14 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from database import Base, Greenhouse, User, db_session
+from datetime import datetime, timezone
+from analytics_api import make_router as make_analytics_router
+from database import Base, Greenhouse, IoTDevice, Plot, PlotMeasurement, User, Zone, db_session
+from gateway_api import make_gateway_router
+from health_api import make_health_router
 from llm_services import ThresholdUpdate, apply_llm_thresholds
 from page_routes import router as page_router
-from sim_api import _registry_cache, make_sim_router
+from sim_api import _registry_cache, make_sim_router, register_or_discover_sensor
 from sim_env_service import reset_env_runtime
 
 
@@ -83,6 +87,9 @@ class FullThreePersonSystemTest(unittest.TestCase):
 
         app.dependency_overrides[db_session] = override_db
         app.include_router(make_sim_router(override_user))
+        app.include_router(make_analytics_router(override_user))
+        app.include_router(make_health_router(override_user))
+        app.include_router(make_gateway_router(override_user))
         app.include_router(page_router)
         self.client = TestClient(app)
 
@@ -141,6 +148,25 @@ class FullThreePersonSystemTest(unittest.TestCase):
         self.assertTrue(by_key['co2_ppm']['auto_discovered'])
         self.assertTrue(by_key['air_temperature']['ai_updated_threshold'])
 
+        # Verify full-site propagation across Analytics (Charts/AI Context), Health, and Settings Thresholds!
+        scopes = self.client.get(f'/api/greenhouses/{self.gh_id}/analytics/scopes?mode=dummy').json()
+        scope_ids = {m['id'] for m in scopes['metrics']}
+        self.assertIn('co2_ppm', scope_ids)
+        self.assertIn('bh1750_lx', scope_ids)
+
+        hist = self.client.get(f'/api/greenhouses/{self.gh_id}/analytics/history?mode=dummy&days=30').json()
+        self.assertEqual(hist['current']['co2_ppm']['value'], 980.0)
+        self.assertEqual(hist['current']['bh1750_lx']['value'], 17500.0)
+
+        hlth = self.client.get(f'/api/greenhouses/{self.gh_id}/health-v11').json()
+        hlth_metrics = {r['metric'] for r in hlth['readings']}
+        self.assertIn('co2_ppm', hlth_metrics)
+
+        thrs = self.client.get(f'/api/greenhouses/{self.gh_id}/thresholds?mode=dummy').json()
+        self.assertIn('co2_ppm', thrs['metrics'])
+        dyn_keys = {d['key'] for d in thrs['dynamic_sensors']}
+        self.assertIn('co2_ppm', dyn_keys)
+
     def test_frontend_ui_assets_and_unique_ids(self):
         res_js = self.client.get('/js/ai_sim_ui.js')
         self.assertEqual(res_js.status_code, 200)
@@ -164,6 +190,8 @@ class FullThreePersonSystemTest(unittest.TestCase):
         self.assertEqual(len(parser.ids), len(set(parser.ids)), 'No duplicate HTML IDs allowed')
         for required_id in (
             'ai-sim-hub',
+            'ai-sim-zone',
+            'ai-sim-plot',
             'autopilot-toggle',
             'btn-sim-next-day',
             'btn-fault-heat',
@@ -173,6 +201,153 @@ class FullThreePersonSystemTest(unittest.TestCase):
             'ai-log-feed',
         ):
             self.assertIn(required_id, parser.ids, required_id)
+
+    def test_simulator_zone_plot_isolation_for_growth_and_sensors(self):
+        with patch.dict(os.environ, {'GEMINI_API_KEY': ''}):
+            # Step growth ONLY on zone-1 / plot-2 (Lettuce)
+            r_step = self.client.post(
+                '/api/sim/step',
+                json={'greenhouse_id': self.gh_id, 'zone_id': 'zone-1', 'plot_id': 'plot-2'},
+            )
+            self.assertEqual(r_step.status_code, 200)
+            self.assertEqual(r_step.json()['day'], 1)
+            self.assertEqual(r_step.json()['zone_id'], 'zone-1')
+            self.assertEqual(r_step.json()['plot_id'], 'plot-2')
+
+            # zone-1 / plot-1 must remain untouched at Day 0!
+            st_p1 = self.client.get(
+                f'/api/sim/state/{self.gh_id}?zone_id=zone-1&plot_id=plot-1'
+            ).json()
+            self.assertEqual(st_p1['state']['current_day'], 0)
+
+            # Attach a new sensor uv_index ONLY to zone-1 / plot-2
+            r_disc = self.client.post(
+                '/api/sensors/discover',
+                json={
+                    'greenhouse_id': self.gh_id,
+                    'zone_id': 'zone-1',
+                    'plot_id': 'plot-2',
+                    'readings': {'uv_index': 7.4},
+                },
+            )
+            self.assertEqual(r_disc.status_code, 200)
+
+        live_p2 = self.client.get(
+            f'/api/greenhouses/{self.gh_id}/sensors/live?zone_id=zone-1&plot_id=plot-2'
+        ).json()
+        live_p1 = self.client.get(
+            f'/api/greenhouses/{self.gh_id}/sensors/live?zone_id=zone-1&plot_id=plot-1'
+        ).json()
+        self.assertIn('uv_index', {s['metric_key'] for s in live_p2['sensors']})
+        self.assertNotIn('uv_index', {s['metric_key'] for s in live_p1['sensors']})
+
+        # Floor-plan gateway/latest & Analytics plot filter must also isolate uv_index to plot-2!
+        gw_latest = self.client.get(f'/api/greenhouses/{self.gh_id}/gateway/latest').json()
+        p2_metrics = {
+            m['metric']
+            for m in gw_latest['measurements']
+            if m['zone_id'] == 'zone-1' and m['plot_id'] == 'plot-2'
+        }
+        p1_metrics = {
+            m['metric']
+            for m in gw_latest['measurements']
+            if m['zone_id'] == 'zone-1' and m['plot_id'] == 'plot-1'
+        }
+        self.assertIn('uv_index', p2_metrics)
+        self.assertNotIn('uv_index', p1_metrics)
+
+        hist_p2 = self.client.get(
+            f'/api/greenhouses/{self.gh_id}/analytics/history?mode=dummy&scope=plot&zone_id=zone-1&plot_id=plot-2&days=30'
+        ).json()
+        hist_p1 = self.client.get(
+            f'/api/greenhouses/{self.gh_id}/analytics/history?mode=dummy&scope=plot&zone_id=zone-1&plot_id=plot-1&days=30'
+        ).json()
+        self.assertEqual(hist_p2['current']['uv_index']['value'], 7.4)
+        self.assertNotIn('uv_index', hist_p1['current'])
+
+    def test_real_greenhouse_uses_node_zone_plot_measurements(self):
+        with self.SessionLocal() as db:
+            real_gh = Greenhouse(
+                owner_id=self.user_id,
+                name='Real Hardware House',
+                crop='lettuce',
+                location='Dalat',
+                is_simulator=False,
+            )
+            db.add(real_gh)
+            db.commit()
+            real_id = real_gh.id
+
+        # Before hardware node sends any zone/plot, simulator waits for node
+        st_wait = self.client.get(f'/api/sim/state/{real_id}').json()
+        self.assertTrue(st_wait['state']['waiting_for_node'])
+
+        # Simulate hardware node reporting zone-A / plot-01 measurements + new dynamic sensor
+        now = datetime.now(timezone.utc)
+        with self.SessionLocal() as db:
+            rgh = db.get(Greenhouse, real_id)
+            dev = IoTDevice(
+                greenhouse_id=real_id,
+                hardware_id='ESP32-REAL-001',
+                token_hash='h' * 64,
+                last_seen_at=now,
+            )
+            db.add(dev)
+            z = Zone(greenhouse_id=real_id, external_id='zone-A', name='Zone A')
+            db.add(z)
+            db.flush()
+            p = Plot(zone_id=z.id, external_id='plot-01', name='Plot 01')
+            db.add(p)
+            db.flush()
+            for m_key, val, u in (
+                ('air_temperature', 23.2, 'C'),
+                ('air_humidity', 67.0, '%'),
+                ('soil_moisture', 60.5, '%'),
+            ):
+                db.add(
+                    PlotMeasurement(
+                        device_id=dev.id,
+                        plot_id=p.id,
+                        metric=m_key,
+                        value=val,
+                        unit=u,
+                        recorded_at=now,
+                        provenance='REAL',
+                        quality='OK',
+                        message_id=f'm-{m_key}',
+                        received_at=now,
+                    )
+                )
+            with patch.dict(os.environ, {'GEMINI_API_KEY': ''}):
+                register_or_discover_sensor(
+                    db, rgh, 'zone-A', 'plot-01', 'soil_npk', 142.0, device=dev
+                )
+            db.commit()
+
+        # Fault injection must be blocked on real greenhouses
+        fault_res = self.client.post(
+            '/api/sim/inject-fault',
+            json={'greenhouse_id': real_id, 'zone_id': 'zone-A', 'plot_id': 'plot-01', 'fault': 'heatwave'},
+        )
+        self.assertEqual(fault_res.status_code, 403)
+
+        # Growth simulation on real greenhouse uses zone-A / plot-01's real node data!
+        with patch.dict(os.environ, {'GEMINI_API_KEY': ''}):
+            step_real = self.client.post(
+                '/api/sim/step',
+                json={'greenhouse_id': real_id, 'zone_id': 'zone-A', 'plot_id': 'plot-01'},
+            )
+        self.assertEqual(step_real.status_code, 200)
+        self.assertEqual(step_real.json()['zone_id'], 'zone-A')
+        self.assertEqual(step_real.json()['plot_id'], 'plot-01')
+        self.assertEqual(step_real.json()['day'], 1)
+
+        live_real = self.client.get(
+            f'/api/greenhouses/{real_id}/sensors/live?zone_id=zone-A&plot_id=plot-01'
+        ).json()
+        by_k = {s['metric_key']: s for s in live_real['sensors']}
+        self.assertEqual(by_k['air_temperature']['value'], 23.2)
+        self.assertEqual(by_k['soil_npk']['value'], 142.0)
 
 
 if __name__ == '__main__':

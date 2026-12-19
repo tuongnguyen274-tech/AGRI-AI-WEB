@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from math import exp
@@ -16,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from database import Greenhouse, IoTDevice, Plot, SensorQualityEvent, Zone, db_session
-from dummy_database import GatewayReading
+from dummy_database import DummyLayout, GatewayReading
 from gateway import DailyAverage, METRICS, evaluate, local_day, profile_for
 from growth_tracker import GrowthCheckin, GrowthNote, PlantingBatch
 from operations import Actuator, Alert
@@ -30,7 +31,13 @@ from llm_services import (
     apply_llm_thresholds,
     discover_sensor_with_llm,
 )
-from sim_models import SimulationState
+from sim_models import (
+    DynamicSensorReading,
+    SensorRegistry,
+    SimulationState,
+    effective_profile,
+    load_plot_overrides,
+)
 from auto_control_service import evaluate_hysteresis_control
 
 VIRTUAL_ACTIONS = {
@@ -41,6 +48,23 @@ VIRTUAL_ACTIONS = {
 }
 
 _client_cache: dict[str, genai.Client] = {}
+
+
+def _norm_loc_id(raw: str, prefix: str) -> str:
+    """Chuẩn hóa mọi biến thể ('zone2', 'zone 2', 'zone_2') về chuẩn 'zone-2' / 'plot-1'."""
+    s = (raw or '').strip().lower().replace('_', '-')
+    if not s:
+        return ''
+    m = re.match(rf'^{prefix}\s*-?\s*(\d+)$', s)
+    return f'{prefix}-{m.group(1)}' if m else s
+
+
+def _extract_zone_plot_from_text(text: str) -> tuple[str, str]:
+    """Tách trực tiếp zone-X và plot-Y từ câu hỏi người dùng làm fallback an toàn."""
+    s = (text or '').lower()
+    zm = re.search(r'zone\s*[-_]?\s*(\d+)', s)
+    pm = re.search(r'plot\s*[-_]?\s*(\d+)', s)
+    return (f'zone-{zm.group(1)}' if zm else ''), (f'plot-{pm.group(1)}' if pm else '')
 
 
 def get_gemini_client(api_key: str) -> genai.Client:
@@ -94,6 +118,8 @@ class AssistantOutput(BaseModel):
     suggested_actions: list[SuggestedAction] = Field(default_factory=list)
     threshold_updates: list[ThresholdUpdate] = Field(default_factory=list)
     auto_stabilize: bool = False
+    target_zone_id: str = ''
+    target_plot_id: str = ''
 
 
 SYSTEM_PROMPT = """Bạn là AGRI-AI Assistant — chuyên gia vận hành nhà kính và hỗ trợ nông nghiệp dựa trên loài cây khai báo trong ngữ cảnh.
@@ -102,7 +128,7 @@ Quy tắc bắt buộc:
 1. Chỉ dựa vào dữ liệu thực tế trong [Dữ liệu nhà kính hiện tại], hình ảnh đính kèm (nếu có) và phác đồ trong [Tài liệu kỹ thuật nông học tham khảo (RAG)]. Tuyệt đối không tự bịa chỉ số cảm biến.
 2. Khi có ảnh từ YOLOv8 đính kèm, hãy quan sát trực tiếp các vùng lá được khoanh khung `abnormal_leaf`: mô tả dấu hiệu thấy trên ảnh (vàng lá/mất diệp lục, cháy mép/tipburn, đốm nâu/nấm, xoăn lá, héo rũ hay sâu ăn lá), sau đó đối chiếu với nhiệt độ, độ ẩm, VPD, pH, EC để dự đoán nguyên nhân khả thi nhất (nêu rõ đây là chẩn đoán sơ bộ dựa trên ảnh + cảm biến).
 3. Không khẳng định đã tự động bật/tắt thiết bị. Chỉ đề xuất hành động trong mảng `suggested_actions` cho các thiết bị ĐƯỢC PHÉP điều khiển và trạng thái mong muốn KHÁC trạng thái hiện tại. Nếu không cần thao tác thiết bị, trả `suggested_actions: []`.
-4. Nếu người dùng yêu cầu chỉnh ngưỡng (threshold) hoặc giai đoạn cây trồng cần cập nhật ngưỡng an toàn, điền vào `threshold_updates` (tên metric chuẩn: `air_temperature`, `air_humidity`, `soil_moisture`, `soil_temperature`, `ph`, `ec`, `light_lux`, `co2_ppm`) và đặt `auto_stabilize: true` nếu cần hệ thống tự động ổn định môi trường về ngưỡng mới. Nếu không cần đổi ngưỡng, trả `threshold_updates: []` và `auto_stabilize: false`.
+4. Nếu người dùng yêu cầu chỉnh ngưỡng (threshold) hoặc giai đoạn cây trồng cần cập nhật ngưỡng an toàn, điền vào `threshold_updates` (tên metric chuẩn: `air_temperature`, `air_humidity`, `soil_moisture`, `soil_temperature`, `ph`, `ec`, `light_lux`, `co2_ppm`) và đặt `auto_stabilize: true` nếu người dùng yêu cầu bật auto-pilot hoặc tự động ổn định môi trường. Nếu không cần đổi ngưỡng, trả `threshold_updates: []`. Nếu người dùng chỉ định cụ thể Zone/Plot trong câu hỏi (ví dụ "zone2plot1", "zone 2 plot 1", "zone-2 plot-1"), BẮT BUỘC điền đúng ID chuẩn có dấu gạch ngang dạng `zone-2` vào `target_zone_id` và `plot-1` vào `target_plot_id` (để rỗng nếu áp dụng cho phạm vi đang xem).
 5. Trả lời bằng tiếng Việt trong trường `answer` (tối thiểu 4-6 câu đầy đủ, không chỉ ghi tiêu đề rồi dừng), dùng Markdown gọn gàng (`**in đậm**`, gạch đầu dòng `- `) gồm đủ 3 phần:
    - **Đánh giá nhanh & quan sát hình ảnh:** ...
    - **Dự đoán nguyên nhân (kết hợp ảnh + cảm biến):** ...
@@ -116,10 +142,37 @@ def collect_greenhouse_context(
     """Gom dữ liệu đầy đủ và danh sách thiết bị hợp lệ để kiểm duyệt suggested_actions."""
     mode = 'dummy' if gh.is_simulator else 'real'
     profiles = profile_for(db, gh.id, mode)
+    overrides = load_plot_overrides(db, gh.id)
+
     lines = [
         f"Nhà kính: {gh.name} | Cây trồng: {gh.crop or 'Chưa khai báo'} | "
         f"Vị trí: {gh.location or 'N/A'} | Nguồn: {'SIMULATED' if gh.is_simulator else 'REAL'}"
     ]
+
+    # Liệt kê danh sách Zone/Plot chuẩn (dạng zone-1/plot-1, zone-2/plot-1) cho LLM
+    if gh.is_simulator:
+        layout = db.scalar(select(DummyLayout).where(DummyLayout.greenhouse_id == gh.id))
+        if layout and layout.zones:
+            loc_list = [
+                f"{z.get('id')}/{p.get('id')}"
+                for z in layout.zones
+                for p in (z.get('plots') or [])
+            ]
+            if loc_list:
+                lines.append(f"Danh sách Zone/Plot hợp lệ: {', '.join(loc_list)}")
+    else:
+        zones_db = db.scalars(
+            select(Zone).where(Zone.greenhouse_id == gh.id).order_by(Zone.display_order, Zone.id)
+        ).all()
+        loc_list = []
+        for z_row in zones_db:
+            for p_row in db.scalars(
+                select(Plot).where(Plot.zone_id == z_row.id).order_by(Plot.display_order, Plot.id)
+            ).all():
+                loc_list.append(f"{z_row.external_id}/{p_row.external_id}")
+        if loc_list:
+            lines.append(f"Danh sách Zone/Plot hợp lệ: {', '.join(loc_list)}")
+
     if zone_id:
         lines.append(f"Phạm vi đang xem: Zone={zone_id}" + (f", Plot={plot_id}" if plot_id else ""))
 
@@ -134,7 +187,8 @@ def collect_greenhouse_context(
             q = q.where(GatewayReading.plot_id == plot_id)
         for r in db.scalars(q.order_by(GatewayReading.recorded_at.desc()).limit(500)).all():
             if r.metric not in latest:
-                status = evaluate(r.value, profiles.get(r.metric))
+                eff = effective_profile(profiles, overrides, zone_id, plot_id, r.metric)
+                status = evaluate(r.value, eff)
                 unit = METRICS.get(r.metric, ('', ''))[1]
                 latest[r.metric] = f"{r.value} {unit} ({status})".strip()
                 numeric_latest[r.metric] = r.value
@@ -156,9 +210,40 @@ def collect_greenhouse_context(
                     if r.quality != 'OK' or r.value is None:
                         latest[r.metric] = f"Lỗi cảm biến ({r.quality})"
                     else:
-                        status = evaluate(r.value, profiles.get(r.metric))
+                        eff = effective_profile(profiles, overrides, zone_id, plot_id, r.metric)
+                        status = evaluate(r.value, eff)
                         latest[r.metric] = f"{r.value} {r.unit} ({status})".strip()
                         numeric_latest[r.metric] = r.value
+
+    # Bổ sung cảm biến Plug-and-Play (SensorRegistry) theo đúng Zone/Plot đang xem
+    reg_q = select(SensorRegistry).where(SensorRegistry.greenhouse_id == gh.id)
+    if zone_id:
+        reg_q = reg_q.where(SensorRegistry.zone_id == zone_id)
+    if plot_id:
+        reg_q = reg_q.where(SensorRegistry.plot_id == plot_id)
+    dyn_regs = db.scalars(reg_q).all()
+    for reg in dyn_regs:
+        if reg.metric_key in latest:
+            continue
+        dq = select(DynamicSensorReading).where(
+            DynamicSensorReading.greenhouse_id == gh.id,
+            DynamicSensorReading.metric_key == reg.metric_key,
+        )
+        if zone_id:
+            dq = dq.where(DynamicSensorReading.zone_id == zone_id)
+        if plot_id:
+            dq = dq.where(DynamicSensorReading.plot_id == plot_id)
+        latest_dyn = db.scalar(
+            dq.order_by(DynamicSensorReading.recorded_at.desc(), DynamicSensorReading.id.desc()).limit(1)
+        )
+        if latest_dyn is not None:
+            eff = effective_profile(profiles, overrides, zone_id, plot_id, reg.metric_key)
+            status = evaluate(latest_dyn.value, eff)
+            loc_str = f" [{latest_dyn.zone_id}/{latest_dyn.plot_id}]" if (latest_dyn.zone_id and latest_dyn.plot_id) else ""
+            latest[reg.metric_key] = (
+                f"{latest_dyn.value} {reg.unit} ({reg.display_name}{loc_str} · {status})".strip()
+            )
+            numeric_latest[reg.metric_key] = latest_dyn.value
 
     lines.append("\n[Cảm biến hiện tại]")
     lines.extend([f"- {k}: {v}" for k, v in latest.items()] or ["- Chưa có dữ liệu cảm biến."])
@@ -330,6 +415,7 @@ def filter_valid_actions(raw_actions: list[SuggestedAction], valid_targets: dict
                     })
     return safe
 
+
 def call_ollama(messages: list[dict]) -> str:
     ollama_url = os.getenv('OLLAMA_URL', 'http://host.docker.internal:11434').rstrip('/')
     model_name = os.getenv('OLLAMA_MODEL', 'qwen2.5vl:3b').strip()
@@ -375,7 +461,6 @@ def get_latest_vision_image_b64(db: Session, gh_id: int, question: str) -> str |
     if not scan or not scan.annotated_image_data_url:
         return None
     data_url = scan.annotated_image_data_url
-    # Tách phần raw base64 (bỏ tiền tố "data:image/jpeg;base64,")
     return data_url.split(',', 1)[1] if ',' in data_url else data_url
 
 
@@ -397,9 +482,15 @@ def make_assistant_router(get_user):
             raise HTTPException(404, 'Greenhouse not found')
 
         provider = os.getenv('LLM_PROVIDER', 'gemini').strip().lower()
-        context_text, valid_targets = collect_greenhouse_context(db, gh, body.zone_id, body.plot_id)
+
+        # Tách zone-X / plot-Y ngay từ câu hỏi để gom đúng context cảm biến của plot đó
+        q_z, q_p = _extract_zone_plot_from_text(body.question)
+        ctx_z = q_z or _norm_loc_id(body.zone_id, 'zone')
+        ctx_p = q_p or _norm_loc_id(body.plot_id, 'plot')
+
+        context_text, valid_targets = collect_greenhouse_context(db, gh, ctx_z, ctx_p)
         if body.vision_findings:
-            context_text += f"\n\n[Kết quả nhận diện Camera/YOLOv8]\n{body.vision_findings}"    
+            context_text += f"\n\n[Kết quả nhận diện Camera/YOLOv8]\n{body.vision_findings}"
         rag_text, rag_sources = retrieve_agronomy_context(body.question, context_text, top_k=3)
         current_prompt = (
             f"[Dữ liệu nhà kính hiện tại]\n{context_text}\n\n"
@@ -438,7 +529,7 @@ def make_assistant_router(get_user):
                         )
                     )
                 contents.append(types.Content(role='user', parts=user_parts))
-                client = get_gemini_client(api_key) 
+                client = get_gemini_client(api_key)
                 response = None
                 models_to_try = ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']
                 for idx, model_name in enumerate(models_to_try):
@@ -472,37 +563,61 @@ def make_assistant_router(get_user):
 
             applied_thresholds: list[dict] = []
             auto_stabilize = False
+            az, ap = ctx_z, ctx_p
+            parsed = None
+
             if provider == 'ollama':
                 try:
                     parsed = AssistantOutput.model_validate(json.loads(raw_text))
-                    actions = filter_valid_actions(parsed.suggested_actions, valid_targets)
-                    answer = parsed.answer.strip() or raw_text
-                    applied_thresholds = apply_llm_thresholds(
-                        db, gh, parsed.threshold_updates, source='assistant'
-                    )
-                    auto_stabilize = bool(parsed.auto_stabilize)
                 except Exception:
                     answer = raw_text
                     actions = []
             else:
                 parsed = AssistantOutput.model_validate(json.loads(raw_text))
+
+            if parsed is not None:
                 actions = filter_valid_actions(parsed.suggested_actions, valid_targets)
                 answer = parsed.answer.strip() or 'Không có nội dung phản hồi.'
-                applied_thresholds = apply_llm_thresholds(
-                    db, gh, parsed.threshold_updates, source='assistant'
-                )
                 auto_stabilize = bool(parsed.auto_stabilize)
 
-            if auto_stabilize:
-                st = db.scalar(select(SimulationState).where(SimulationState.greenhouse_id == gh.id))
-                if st is None:
-                    st = SimulationState(greenhouse_id=gh.id, auto_pilot_enabled=True)
-                    db.add(st)
-                    db.flush()
-                else:
-                    st.auto_pilot_enabled = True
-                evaluate_hysteresis_control(db, gh)
-                db.commit()
+                req_z = _norm_loc_id(parsed.target_zone_id, 'zone') or ctx_z
+                req_p = _norm_loc_id(parsed.target_plot_id, 'plot') or ctx_p
+
+                az, ap = req_z, req_p
+                if req_z or req_p or auto_stabilize:
+                    from sim_env_service import resolve_zone_plot
+                    try:
+                        az, ap, _ = resolve_zone_plot(db, gh, req_z, req_p)
+                    except Exception:
+                        az, ap = req_z, req_p
+
+                applied_thresholds = apply_llm_thresholds(
+                    db,
+                    gh,
+                    parsed.threshold_updates,
+                    source='assistant',
+                    zone_id=az,
+                    plot_id=ap,
+                )
+
+                if auto_stabilize:
+                    st = db.scalar(
+                        select(SimulationState).where(
+                            SimulationState.greenhouse_id == gh.id,
+                            SimulationState.zone_id == az,
+                            SimulationState.plot_id == ap,
+                        )
+                    )
+                    if st is None:
+                        st = SimulationState(
+                            greenhouse_id=gh.id, zone_id=az, plot_id=ap, auto_pilot_enabled=True
+                        )
+                        db.add(st)
+                        db.flush()
+                    else:
+                        st.auto_pilot_enabled = True
+                    evaluate_hysteresis_control(db, gh, None, az, ap)
+                    db.commit()
 
         except HTTPException:
             raise
@@ -521,6 +636,8 @@ def make_assistant_router(get_user):
             'suggested_actions': actions,
             'threshold_updates': applied_thresholds,
             'auto_stabilize': auto_stabilize,
+            'target_zone_id': az,
+            'target_plot_id': ap,
             'source': 'SIMULATED' if gh.is_simulator else 'REAL',
             'provider': provider,
             'rag_sources': rag_sources,
