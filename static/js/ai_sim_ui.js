@@ -54,6 +54,16 @@ Agri.ready.then(async function startAiSimHub(user) {
   const zoneSelect = get('ai-sim-zone');
   const plotSelect = get('ai-sim-plot');
   const plotBadge = get('ai-sim-plot-badge');
+  const zpSessionKey = `agri-sim-zp-${user.id}-${greenhouseId}`;
+
+  function saveSelectedLocation() {
+    if (currentZoneId() && currentPlotId()) {
+      sessionStorage.setItem(zpSessionKey, JSON.stringify({
+        zone_id: currentZoneId(),
+        plot_id: currentPlotId()
+      }));
+    }
+  }
 
   function currentZoneId() {
     return zoneSelect?.value || '';
@@ -163,19 +173,39 @@ Agri.ready.then(async function startAiSimHub(user) {
     isSimulator = layout.source === 'dummy';
     layoutZones = Array.isArray(layout.zones) ? layout.zones : [];
 
+    // On a Real Greenhouse before ESP32 sends its first packet, unlock UI with default zone-1 / 01
+    if (!isSimulator && !layoutZones.length) {
+      layoutZones = [
+        {
+          id: 'zone-1',
+          name: 'Zone 1 (Node mặc định)',
+          plots: [{ id: '01', name: 'Plot 01' }]
+        }
+      ];
+    }
+
     zoneSelect.replaceChildren();
     if (!layoutZones.length) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = isSimulator ? 'Hãy tạo sample plots ở Overview' : 'Chờ Node gửi Zone...';
+      opt.textContent = 'Hãy tạo sample plots ở Overview';
       zoneSelect.append(opt);
       populatePlotsForZone();
-      setStatus(
-        isSimulator
-          ? 'Nhà kính Simulator chưa có sơ đồ mẫu. Hãy về trang Overview bấm "Reset sample plots".'
-          : 'Nhà kính thực tế đang chờ Node ESP32/MQTT gửi gói tin chứa zone_id và plot_id đầu tiên về.'
-      );
+      setStatus('Nhà kính Simulator chưa có sơ đồ mẫu. Hãy về trang Overview bấm "Reset sample plots".');
       return;
+    }
+
+    const params = new URLSearchParams(location.search);
+    let prefZone = params.get('zone_id') || '';
+    let prefPlot = params.get('plot_id') || '';
+    if (!prefZone && !prefPlot) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(zpSessionKey) || '{}');
+        prefZone = saved.zone_id || '';
+        prefPlot = saved.plot_id || '';
+      } catch {
+        // ignore
+      }
     }
 
     for (const z of layoutZones) {
@@ -184,7 +214,11 @@ Agri.ready.then(async function startAiSimHub(user) {
       opt.textContent = z.name || String(z.id);
       zoneSelect.append(opt);
     }
-    populatePlotsForZone();
+    if (prefZone && layoutZones.some(z => String(z.id) === String(prefZone))) {
+      zoneSelect.value = String(prefZone);
+    }
+    populatePlotsForZone(prefPlot);
+    saveSelectedLocation();
   }
 
   function renderSensorCard(sensor) {
@@ -401,6 +435,7 @@ Agri.ready.then(async function startAiSimHub(user) {
       const playBtn = get('btn-sim-auto-play');
       if (playBtn) playBtn.textContent = '▶ Tự chạy ngày ảo (6s/ngày)';
     }
+    saveSelectedLocation();
     initialPollDone = false;
     knownSensorKeys.clear();
     updateLocationBadge();

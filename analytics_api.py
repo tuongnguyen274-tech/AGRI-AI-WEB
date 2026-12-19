@@ -12,7 +12,7 @@ from fastapi import APIRouter,Depends,HTTPException
 from database import Greenhouse,Zone,Plot,PlotMeasurement,SensorQualityEvent,db_session
 from dummy_database import DummyLayout
 from gateway import METRICS,GatewayReading,DailyAverage,LOCAL,local_day,bounds,profile_for,evaluate,rollup_closed_days
-from sim_models import SensorRegistry,DynamicSensorReading
+from sim_models import SensorRegistry,DynamicSensorReading,effective_profile,load_plot_overrides
 
 def make_router(get_user):
  router=APIRouter(prefix='/api/greenhouses/{greenhouse_id}')
@@ -92,6 +92,7 @@ def make_router(get_user):
      key=(e.plot_id,e.metric)
      if key not in recent_quality:recent_quality[key]=e
   profile=profile_for(db,greenhouse_id,mode)
+  overrides=load_plot_overrides(db,greenhouse_id)
   dates=[(begin+timedelta(days=i)).isoformat() for i in range(30)]
   historical={};current={}
   for metric,(label,unit,limits,default_range) in METRICS.items():
@@ -109,8 +110,9 @@ def make_router(get_user):
     if failed:
      quality=failed[0] if len(plots)==1 else 'PARTIAL'
      if len(plots)==1:val=None
+   eff_m=effective_profile(profile,overrides,zone_id,plot_id,metric) if scope=='plot' else profile.get(metric)
    current[metric]={'value':val,'unit':unit,'recorded_day':today.isoformat() if val is not None else None,
-    'status':'unknown' if quality in ('INVALID','MISSING','PARTIAL') else evaluate(val,profile.get(metric)),
+    'status':'unknown' if quality in ('INVALID','MISSING','PARTIAL') else evaluate(val,eff_m),
     'quality':quality,'provisional':True}
   dyn_regs=db.scalars(select(SensorRegistry).where(SensorRegistry.greenhouse_id==greenhouse_id).order_by(SensorRegistry.id.asc())).all()
   if dyn_regs:
@@ -139,8 +141,9 @@ def make_router(get_user):
     historical[m_key]=pts
     val=pts[-1]['value']
     quality='OK' if val is not None else 'NO_DATA'
+    eff_d=effective_profile(profile,overrides,zone_id,plot_id,m_key) if scope=='plot' else profile.get(m_key)
     current[m_key]={'value':val,'unit':reg.unit,'recorded_day':today.isoformat() if val is not None else None,
-     'status':'unknown' if val is None else evaluate(val,profile.get(m_key)),
+     'status':'unknown' if val is None else evaluate(val,eff_d),
      'quality':quality,'provisional':True,'auto_discovered':True,'label':reg.display_name}
   return {'source':mode,'is_demo':mode=='dummy','scope':scope,'zone_id':zone_id,'plot_id':plot_id,
    'days':30,'timezone':'Asia/Ho_Chi_Minh','plot_count':len(plots),'historical':historical,'current':current,

@@ -67,6 +67,63 @@ def _extract_zone_plot_from_text(text: str) -> tuple[str, str]:
     return (f'zone-{zm.group(1)}' if zm else ''), (f'plot-{pm.group(1)}' if pm else '')
 
 
+def _detect_autopilot_command(text: str) -> bool | None:
+    """Detect explicit user command in Vietnamese/English to turn Auto-Pilot ON or OFF."""
+    s = (text or '').lower()
+    if not any(k in s for k in ('auto-pilot', 'autopilot', 'auto pilot', 'pilot', 'tự động ổn định', 'ổn định tự động')):
+        return None
+    if any(off_kw in s for off_kw in ('tắt ', 'tat ', 'dừng ', 'ngừng ', 'disable', 'turn off')):
+        return False
+    if any(on_kw in s for on_kw in ('bật ', 'bat ', 'kích hoạt', 'mở ', 'enable', 'turn on', 'chạy ')):
+        return True
+    return None
+
+
+def _match_greenhouse_zone_plot(
+    db: Session, gh: Greenhouse, raw_z: str, raw_p: str
+) -> tuple[str, str]:
+    """Match normalized or numeric zone/plot strings (e.g. 'plot-1' vs '01') against existing greenhouse layout."""
+    cand_z = _norm_loc_id(raw_z, 'zone')
+    cand_p = _norm_loc_id(raw_p, 'plot')
+    if not cand_z and not cand_p:
+        return '', ''
+
+    def _num(val: str) -> int | None:
+        m = re.search(r'(\d+)$', val or '')
+        return int(m.group(1)) if m else None
+
+    z_num = _num(cand_z)
+    p_num = _num(cand_p)
+
+    existing_pairs: list[tuple[str, str]] = []
+    if gh.is_simulator:
+        layout = db.scalar(select(DummyLayout).where(DummyLayout.greenhouse_id == gh.id))
+        for z in (layout.zones if layout else []):
+            zid = str(z.get('id', ''))
+            for p in (z.get('plots') or []):
+                existing_pairs.append((zid, str(p.get('id', ''))))
+    else:
+        for z_row in db.scalars(select(Zone).where(Zone.greenhouse_id == gh.id)).all():
+            for p_row in db.scalars(select(Plot).where(Plot.zone_id == z_row.id)).all():
+                existing_pairs.append((z_row.external_id, p_row.external_id))
+
+    matched_z = cand_z
+    for ez, _ in existing_pairs:
+        if ez.lower() == cand_z.lower() or (z_num is not None and _num(ez) == z_num):
+            matched_z = ez
+            break
+
+    matched_p = cand_p
+    for ez, ep in existing_pairs:
+        if matched_z and ez != matched_z:
+            continue
+        if ep.lower() == cand_p.lower() or (p_num is not None and _num(ep) == p_num):
+            matched_p = ep
+            break
+
+    return matched_z, matched_p
+
+
 def get_gemini_client(api_key: str) -> genai.Client:
     client = _client_cache.get(api_key)
     if client is None:
@@ -214,6 +271,23 @@ def collect_greenhouse_context(
                         status = evaluate(r.value, eff)
                         latest[r.metric] = f"{r.value} {r.unit} ({status})".strip()
                         numeric_latest[r.metric] = r.value
+
+                    q2 = (
+                        select(PlotMeasurement)
+                        .join(Plot, Plot.id == PlotMeasurement.plot_id)
+                        .join(Zone, Zone.id == Plot.zone_id)
+                        .where(Zone.greenhouse_id == gh.id, PlotMeasurement.device_id.in_(devices))
+                    )
+                    if zone_id:
+                        q2 = q2.where(Zone.external_id == zone_id)
+                    if plot_id:
+                        q2 = q2.where(Plot.external_id == plot_id)
+                    for r in db.scalars(q2.order_by(PlotMeasurement.recorded_at.desc()).limit(500)).all():
+                        if r.metric not in latest and r.value is not None:
+                            eff = effective_profile(profiles, overrides, zone_id, plot_id, r.metric)
+                            status = evaluate(r.value, eff)
+                            latest[r.metric] = f"{r.value} {r.unit} ({status})".strip()
+                            numeric_latest[r.metric] = r.value
 
     # Bổ sung cảm biến Plug-and-Play (SensorRegistry) theo đúng Zone/Plot đang xem
     reg_q = select(SensorRegistry).where(SensorRegistry.greenhouse_id == gh.id)
@@ -485,8 +559,9 @@ def make_assistant_router(get_user):
 
         # Tách zone-X / plot-Y ngay từ câu hỏi để gom đúng context cảm biến của plot đó
         q_z, q_p = _extract_zone_plot_from_text(body.question)
-        ctx_z = q_z or _norm_loc_id(body.zone_id, 'zone')
-        ctx_p = q_p or _norm_loc_id(body.plot_id, 'plot')
+        ctx_z, ctx_p = _match_greenhouse_zone_plot(
+            db, gh, q_z or body.zone_id, q_p or body.plot_id
+        )
 
         context_text, valid_targets = collect_greenhouse_context(db, gh, ctx_z, ctx_p)
         if body.vision_findings:
@@ -575,16 +650,22 @@ def make_assistant_router(get_user):
             else:
                 parsed = AssistantOutput.model_validate(json.loads(raw_text))
 
+            explicit_pilot_cmd = _detect_autopilot_command(body.question)
             if parsed is not None:
                 actions = filter_valid_actions(parsed.suggested_actions, valid_targets)
                 answer = parsed.answer.strip() or 'Không có nội dung phản hồi.'
-                auto_stabilize = bool(parsed.auto_stabilize)
+                auto_stabilize = (
+                    explicit_pilot_cmd
+                    if explicit_pilot_cmd is not None
+                    else bool(parsed.auto_stabilize)
+                )
 
-                req_z = _norm_loc_id(parsed.target_zone_id, 'zone') or ctx_z
-                req_p = _norm_loc_id(parsed.target_plot_id, 'plot') or ctx_p
+                raw_z = q_z or parsed.target_zone_id or ctx_z
+                raw_p = q_p or parsed.target_plot_id or ctx_p
+                req_z, req_p = _match_greenhouse_zone_plot(db, gh, raw_z, raw_p)
 
                 az, ap = req_z, req_p
-                if req_z or req_p or auto_stabilize:
+                if req_z or req_p or auto_stabilize or explicit_pilot_cmd is False:
                     from sim_env_service import resolve_zone_plot
                     try:
                         az, ap, _ = resolve_zone_plot(db, gh, req_z, req_p)
@@ -600,7 +681,8 @@ def make_assistant_router(get_user):
                     plot_id=ap,
                 )
 
-                if auto_stabilize:
+                if auto_stabilize or explicit_pilot_cmd is False:
+                    desired_pilot = bool(auto_stabilize)
                     st = db.scalar(
                         select(SimulationState).where(
                             SimulationState.greenhouse_id == gh.id,
@@ -610,13 +692,14 @@ def make_assistant_router(get_user):
                     )
                     if st is None:
                         st = SimulationState(
-                            greenhouse_id=gh.id, zone_id=az, plot_id=ap, auto_pilot_enabled=True
+                            greenhouse_id=gh.id, zone_id=az, plot_id=ap, auto_pilot_enabled=desired_pilot
                         )
                         db.add(st)
                         db.flush()
                     else:
-                        st.auto_pilot_enabled = True
-                    evaluate_hysteresis_control(db, gh, None, az, ap)
+                        st.auto_pilot_enabled = desired_pilot
+                    if desired_pilot:
+                        evaluate_hysteresis_control(db, gh, None, az, ap)
                     db.commit()
 
         except HTTPException:

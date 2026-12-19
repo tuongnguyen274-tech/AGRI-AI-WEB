@@ -27,7 +27,7 @@ from llm_services import (
     discover_sensor_with_llm,
     evaluate_sim_day_with_llm,
 )
-from operations import Alert
+from operations import Actuator, Alert
 from sim_env_service import (
     CORE_SENSOR_META,
     consume_daily_env_summary,
@@ -143,10 +143,24 @@ def register_or_discover_sensor(
 
     # Core sensor: update real/sim plot measurement without marking as auto-discovered
     if metric_key in CORE_SENSOR_META:
-        if not gh.is_simulator and device is not None:
-            _record_real_plot_measurement(
-                db, gh.id, device, zone_id, plot_id, metric_key, fval, CORE_SENSOR_META[metric_key]['unit'], now
+        if not gh.is_simulator:
+            db.add(
+                DynamicSensorReading(
+                    greenhouse_id=gh.id,
+                    zone_id=zone_id,
+                    plot_id=plot_id,
+                    metric_key=metric_key,
+                    value=fval,
+                    recorded_at=now,
+                )
             )
+            target_dev = device or db.scalar(
+                select(IoTDevice).where(IoTDevice.greenhouse_id == gh.id).limit(1)
+            )
+            if target_dev is not None:
+                _record_real_plot_measurement(
+                    db, gh.id, target_dev, zone_id, plot_id, metric_key, fval, CORE_SENSOR_META[metric_key]['unit'], now
+                )
         return None, False
 
     cache_key = (gh.id, zone_id, plot_id, metric_key)
@@ -966,6 +980,23 @@ def make_sim_router(get_user):
             )
         logs = db.scalars(log_query.order_by(Alert.id.desc()).limit(14)).all()
 
+        real_hw_acts = {}
+        if not gh.is_simulator:
+            for hw_a in db.scalars(select(Actuator).where(Actuator.greenhouse_id == gh.id)).all():
+                if hw_a.kind not in real_hw_acts:
+                    real_hw_acts[hw_a.kind] = hw_a
+
+        def _act_state(k: str) -> str:
+            p_state = actuators[k].state
+            if not gh.is_simulator and k in real_hw_acts:
+                hw = real_hw_acts[k]
+                hw_st = hw.reported_state or hw.requested_state
+                if p_state in ('ON', 'OPEN'):
+                    return p_state
+                if hw_st:
+                    return hw_st
+            return p_state
+
         return {
             'greenhouse_id': gh.id,
             'is_simulator': gh.is_simulator,
@@ -979,7 +1010,7 @@ def make_sim_router(get_user):
                 {
                     'kind': kind,
                     'label': ACTUATOR_VI_NAMES.get(kind, kind),
-                    'state': actuators[kind].state,
+                    'state': _act_state(kind),
                     'updated_at': actuators[kind].updated_at.isoformat(),
                 }
                 for kind in ('fan', 'pump', 'light', 'roof')

@@ -265,7 +265,9 @@ class FullThreePersonSystemTest(unittest.TestCase):
         self.assertEqual(hist_p2['current']['uv_index']['value'], 7.4)
         self.assertNotIn('uv_index', hist_p1['current'])
 
-    def test_real_greenhouse_uses_node_zone_plot_measurements(self):
+    def test_real_greenhouse_runs_all_three_features_and_per_plot_thresholds(self):
+        from assistant_api import _detect_autopilot_command, _extract_zone_plot_from_text, _match_greenhouse_zone_plot
+
         with self.SessionLocal() as db:
             real_gh = Greenhouse(
                 owner_id=self.user_id,
@@ -278,11 +280,31 @@ class FullThreePersonSystemTest(unittest.TestCase):
             db.commit()
             real_id = real_gh.id
 
-        # Before hardware node sends any zone/plot, simulator waits for node
-        st_wait = self.client.get(f'/api/sim/state/{real_id}').json()
-        self.assertTrue(st_wait['state']['waiting_for_node'])
+        # 1. Even on a brand-new Real Greenhouse with 0 hardware packets yet, all 3 features work immediately!
+        st_init = self.client.get(f'/api/sim/state/{real_id}').json()
+        self.assertFalse(st_init['state']['waiting_for_node'])
+        self.assertEqual(st_init['state']['zone_id'], 'zone-1')
+        self.assertEqual(st_init['state']['plot_id'], '01')
 
-        # Simulate hardware node reporting zone-A / plot-01 measurements + new dynamic sensor
+        with patch.dict(os.environ, {'GEMINI_API_KEY': ''}):
+            r_disc_init = self.client.post(
+                '/api/sensors/discover',
+                json={
+                    'greenhouse_id': real_id,
+                    'zone_id': 'zone-1',
+                    'plot_id': '01',
+                    'readings': {'co2_ppm': 940.0},
+                },
+            )
+            self.assertEqual(r_disc_init.status_code, 200)
+            r_step_init = self.client.post(
+                '/api/sim/step',
+                json={'greenhouse_id': real_id, 'zone_id': 'zone-1', 'plot_id': '01'},
+            )
+            self.assertEqual(r_step_init.status_code, 200)
+            self.assertEqual(r_step_init.json()['day'], 1)
+
+        # 2. Hardware node reports real measurements on zone-A / plot-01 with hot temperature (31.5°C)
         now = datetime.now(timezone.utc)
         with self.SessionLocal() as db:
             rgh = db.get(Greenhouse, real_id)
@@ -300,7 +322,7 @@ class FullThreePersonSystemTest(unittest.TestCase):
             db.add(p)
             db.flush()
             for m_key, val, u in (
-                ('air_temperature', 23.2, 'C'),
+                ('air_temperature', 31.5, 'C'),
                 ('air_humidity', 67.0, '%'),
                 ('soil_moisture', 60.5, '%'),
             ):
@@ -318,36 +340,58 @@ class FullThreePersonSystemTest(unittest.TestCase):
                         received_at=now,
                     )
                 )
+            # Per-plot AI threshold update ONLY on zone-A / plot-01 (19-24°C)
+            apply_llm_thresholds(
+                db,
+                rgh,
+                [ThresholdUpdate(metric='air_temperature', min=19.0, max=24.0, reason='Plot A mát')],
+                source='assistant',
+                zone_id='zone-A',
+                plot_id='plot-01',
+            )
             with patch.dict(os.environ, {'GEMINI_API_KEY': ''}):
                 register_or_discover_sensor(
                     db, rgh, 'zone-A', 'plot-01', 'soil_npk', 142.0, device=dev
                 )
+            # Verify chat target matching maps 'zone1plot1' to existing ('zone-1', '01') on Real Greenhouse!
+            qz, qp = _extract_zone_plot_from_text('bật auto-pilot cho zone1-plot1')
+            mz, mp = _match_greenhouse_zone_plot(db, rgh, qz, qp)
+            self.assertEqual((mz, mp), ('zone-1', '01'))
+            self.assertTrue(_detect_autopilot_command('bật auto-pilot cho zone2-plot1'))
             db.commit()
 
-        # Fault injection must be blocked on real greenhouses
+        # Enable Auto-Pilot on zone-A / plot-01 -> 31.5°C > 24.0°C turns zone-A/plot-01 Fan ON, while zone-1/01 Fan stays OFF!
+        r_pilot = self.client.post(
+            '/api/sim/autopilot',
+            json={'greenhouse_id': real_id, 'zone_id': 'zone-A', 'plot_id': 'plot-01', 'enabled': True},
+        )
+        self.assertEqual(r_pilot.status_code, 200)
+
+        live_a = self.client.get(
+            f'/api/greenhouses/{real_id}/sensors/live?zone_id=zone-A&plot_id=plot-01'
+        ).json()
+        live_1 = self.client.get(
+            f'/api/greenhouses/{real_id}/sensors/live?zone_id=zone-1&plot_id=01'
+        ).json()
+
+        by_a = {s['metric_key']: s for s in live_a['sensors']}
+        by_1 = {s['metric_key']: s for s in live_1['sensors']}
+        self.assertEqual(by_a['air_temperature']['max_threshold'], 24.0)
+        self.assertEqual(by_1['air_temperature']['max_threshold'], 25.0)
+        self.assertEqual(by_a['air_temperature']['value'], 31.5)
+        self.assertEqual(by_a['soil_npk']['value'], 142.0)
+
+        fan_a = next(a['state'] for a in live_a['actuators'] if a['kind'] == 'fan')
+        fan_1 = next(a['state'] for a in live_1['actuators'] if a['kind'] == 'fan')
+        self.assertEqual(fan_a, 'ON')
+        self.assertEqual(fan_1, 'OFF')
+
+        # Fault injection remains blocked on real greenhouses to protect real sensor integrity
         fault_res = self.client.post(
             '/api/sim/inject-fault',
             json={'greenhouse_id': real_id, 'zone_id': 'zone-A', 'plot_id': 'plot-01', 'fault': 'heatwave'},
         )
         self.assertEqual(fault_res.status_code, 403)
-
-        # Growth simulation on real greenhouse uses zone-A / plot-01's real node data!
-        with patch.dict(os.environ, {'GEMINI_API_KEY': ''}):
-            step_real = self.client.post(
-                '/api/sim/step',
-                json={'greenhouse_id': real_id, 'zone_id': 'zone-A', 'plot_id': 'plot-01'},
-            )
-        self.assertEqual(step_real.status_code, 200)
-        self.assertEqual(step_real.json()['zone_id'], 'zone-A')
-        self.assertEqual(step_real.json()['plot_id'], 'plot-01')
-        self.assertEqual(step_real.json()['day'], 1)
-
-        live_real = self.client.get(
-            f'/api/greenhouses/{real_id}/sensors/live?zone_id=zone-A&plot_id=plot-01'
-        ).json()
-        by_k = {s['metric_key']: s for s in live_real['sensors']}
-        self.assertEqual(by_k['air_temperature']['value'], 23.2)
-        self.assertEqual(by_k['soil_npk']['value'], 142.0)
 
 
 if __name__ == '__main__':

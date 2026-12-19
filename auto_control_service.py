@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 from database import Greenhouse, SessionLocal
 from default_thresholds import add_missing_default_profiles
 from gateway import MonitoringProfile
-from operations import Alert
+from operations import Actuator, Alert
+from operations_service import enqueue_command
 from sim_env_service import (
     ensure_plot_actuators,
     get_or_init_env,
@@ -88,8 +89,26 @@ def _set_actuator(
     act.updated_at = now
     db.add(VirtualAction(greenhouse_id=gh.id, kind=act.kind, action=desired, recorded_at=now))
 
+    hw_note = ''
+    if not gh.is_simulator:
+        # Attempt to dispatch real MQTT command if an authorized AUTO hardware actuator exists
+        real_act = db.scalar(
+            select(Actuator).where(
+                Actuator.greenhouse_id == gh.id,
+                Actuator.kind == act.kind,
+            )
+        )
+        if real_act is not None:
+            hw_action = ('OPEN' if desired == 'ON' else 'CLOSE') if real_act.kind == 'roof' and desired in ('ON', 'OFF') else desired
+            try:
+                enqueue_command(db, real_act, hw_action, source='AUTO')
+                hw_note = f' [Đã gửi lệnh MQTT → {real_act.actuator_key}]'
+            except Exception as exc:
+                detail = getattr(exc, 'detail', str(exc))
+                hw_note = f' [Lưu ý phần cứng {real_act.actuator_key}: {detail}]'
+
     loc_tag = f' [{zone_id}/{plot_id}]' if (zone_id and plot_id) else ''
-    msg = f'Auto-Control{loc_tag}: {reason_vi}'[:500]
+    msg = f'Auto-Control{loc_tag}: {reason_vi}{hw_note}'[:500]
     db.add(
         Alert(
             greenhouse_id=gh.id,

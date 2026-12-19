@@ -274,7 +274,7 @@ function formatAssistantMarkdown(text) {
       }));
     }
 
-    function addMessage(role, text, actions = [], thresholdUpdates = [], autoStabilize = false) {
+    function addMessage(role, text, actions = [], thresholdUpdates = [], autoStabilize = false, targetZone = '', targetPlot = '') {
       const box = document.createElement('div');
       box.className = 'workspace-message ' + (role === 'You' ? 'from-user' : 'from-assistant');
 
@@ -289,15 +289,21 @@ function formatAssistantMarkdown(text) {
       if (role !== 'You' && ((Array.isArray(thresholdUpdates) && thresholdUpdates.length) || autoStabilize)) {
         const thrBox = document.createElement('div');
         thrBox.style.cssText = 'margin-top:10px;padding:10px 12px;border-radius:10px;background:#eaf9d8;border:1px solid #a7db70;font-size:13px;color:#275206';
+        const locLabel = (targetZone && targetPlot) ? ` [${escape(targetZone)} / ${escape(targetPlot)}]` : '';
         const lines = [];
         if (Array.isArray(thresholdUpdates) && thresholdUpdates.length) {
-          lines.push('<strong>✨ AI Updated Threshold (Đã qua Hard Safety Bounds):</strong>');
+          lines.push(`<strong>✨ AI Updated Threshold${locLabel} (Đã qua Hard Safety Bounds):</strong>`);
           for (const t of thresholdUpdates) {
-            lines.push(`• <code>${escape(t.metric)}</code>: <strong>${escape(t.min)} – ${escape(t.max)}</strong> (${escape(t.reason || '')})`);
+            const tLoc = (t.zone_id && t.plot_id) ? ` (${escape(t.zone_id)}/${escape(t.plot_id)})` : '';
+            lines.push(`• <code>${escape(t.metric)}</code>${tLoc}: <strong>${escape(t.min)} – ${escape(t.max)}</strong> (${escape(t.reason || '')})`);
           }
         }
         if (autoStabilize) {
-          lines.push('<div><strong>🤖 Auto-Pilot Hysteresis:</strong> Đã tự động kích hoạt chế độ ổn định môi trường!</div>');
+          lines.push(`<div><strong>🤖 Auto-Pilot Hysteresis${locLabel}:</strong> Đã tự động kích hoạt chế độ ổn định môi trường!</div>`);
+        }
+        if (targetZone && targetPlot) {
+          const qp = new URLSearchParams({ zone_id: targetZone, plot_id: targetPlot }).toString();
+          lines.push(`<div style="margin-top:6px"><a href="/greenhouses/${greenhouseId}/growth-simulation?${qp}" style="font-weight:700;color:#1f5e05;text-decoration:underline">👉 Mở Trung tâm Mô phỏng tại ${escape(targetZone)} / ${escape(targetPlot)} →</a></div>`);
         }
         thrBox.innerHTML = lines.join('<br>');
         box.append(thrBox);
@@ -377,8 +383,16 @@ function formatAssistantMarkdown(text) {
         const actions = result.suggested_actions || [];
         const thresholdUpdates = result.threshold_updates || [];
         const autoStabilize = Boolean(result.auto_stabilize);
-        addMessage('Assistant', result.answer, actions, thresholdUpdates, autoStabilize);
-        savedMessages.push({ role: 'model', text: result.answer, actions, thresholdUpdates, autoStabilize });
+        const targetZone = result.target_zone_id || '';
+        const targetPlot = result.target_plot_id || '';
+        if (targetZone && targetPlot && (thresholdUpdates.length || autoStabilize)) {
+          sessionStorage.setItem(`agri-sim-zp-${user.id}-${greenhouseId}`, JSON.stringify({
+            zone_id: targetZone,
+            plot_id: targetPlot
+          }));
+        }
+        addMessage('Assistant', result.answer, actions, thresholdUpdates, autoStabilize, targetZone, targetPlot);
+        savedMessages.push({ role: 'model', text: result.answer, actions, thresholdUpdates, autoStabilize, targetZone, targetPlot });
         saveChatState();
       } catch (error) {
         loadingBox.textContent = `Assistant (Lỗi): ${error.message}`;
@@ -397,7 +411,9 @@ function formatAssistantMarkdown(text) {
           item.text,
           item.actions || [],
           item.thresholdUpdates || [],
-          Boolean(item.autoStabilize)
+          Boolean(item.autoStabilize),
+          item.targetZone || '',
+          item.targetPlot || ''
         );
       }
       saveChatState(); // Làm mới mốc thời gian hoạt động

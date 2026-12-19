@@ -8,7 +8,7 @@ from database import Greenhouse, Zone, Plot, IoTDevice, SensorQualityEvent, Real
 from dummy_database import GatewayReading
 from gateway import GatewayConfig, METRICS, profile_for, evaluate, describe_threshold
 from operations import Alert
-from sim_models import SensorRegistry, DynamicSensorReading
+from sim_models import SensorRegistry, DynamicSensorReading, effective_profile, load_plot_overrides
 
 RECOMMENDATIONS = {
     'air_temperature': ('Check ventilation, shading or cooling', 'Check heating or protection from cold'),
@@ -31,6 +31,7 @@ def make_health_router(get_user):
         if gh is None:raise HTTPException(404,'Greenhouse not found')
         mode='dummy' if gh.is_simulator else 'real'
         profiles=profile_for(db,greenhouse_id,mode)
+        overrides=load_plot_overrides(db,greenhouse_id)
         now=datetime.now(timezone.utc)
         observations=[]
         connectivity=[]
@@ -89,10 +90,11 @@ def make_health_router(get_user):
             stamp=stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp
             fresh=0<=(now-stamp).total_seconds()<=freshness_limit
             status='fresh' if fresh and quality=='OK' else ('invalid' if quality=='INVALID' else 'missing' if quality=='MISSING' else 'stale')
-            classification=evaluate(value,profiles.get(metric)) if status=='fresh' else 'unknown'
+            eff_prof=effective_profile(profiles,overrides,zone,plot,metric)
+            classification=evaluate(value,eff_prof) if status=='fresh' else 'unknown'
             recommendation=''
             if classification in ('critical','warning'):
-                profile=profiles.get(metric)
+                profile=eff_prof
                 upper=(profile and ((profile.critical_max is not None and value>profile.critical_max) or
                                     (profile.warning_max is not None and value>profile.warning_max)))
                 rec=RECOMMENDATIONS.get(metric,('Check sensor and crop conditions','Check sensor and crop conditions'))
@@ -101,7 +103,7 @@ def make_health_router(get_user):
             readings.append({'zone_id':zone,'plot_id':plot,'metric':metric,
                              'value':value if status=='fresh' else None,'unit':unit,
                              'status':status,'classification':classification,
-                             'reason':describe_threshold(value,profiles.get(metric),classification,unit) if status=='fresh' else status.upper(),
+                             'reason':describe_threshold(value,eff_prof,classification,unit) if status=='fresh' else status.upper(),
                              'recommendation':recommendation,'timestamp':stamp.isoformat(),'source':source})
         def aggregate(items):
             statuses=[item['classification'] for item in items if item['status']=='fresh']

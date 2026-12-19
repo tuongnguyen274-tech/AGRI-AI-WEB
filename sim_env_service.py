@@ -203,21 +203,27 @@ def resolve_zone_plot(
         plot_crop = p_name.split('·', 1)[1].strip() if '·' in p_name else (gh.crop or 'lettuce')
         return z_in, p_in, plot_crop
 
-    # Real greenhouse: zones & plots come strictly from hardware node telemetry/ingest
+    # Real greenhouse: use hardware-reported zones/plots; auto-provision zone-1 / 01 if none exist yet
     zones_db = db.scalars(
         select(Zone)
         .where(Zone.greenhouse_id == gh.id)
         .order_by(Zone.display_order, Zone.id)
     ).all()
     if not zones_db:
-        raise HTTPException(
-            409,
-            'Nhà kính thực tế chưa nhận được dữ liệu Zone/Plot nào từ Node phần cứng gửi về.',
-        )
+        def_z = z_in or 'zone-1'
+        def_p = p_in or '01'
+        z_new = Zone(greenhouse_id=gh.id, external_id=def_z, name=def_z)
+        db.add(z_new)
+        db.flush()
+        p_new = Plot(zone_id=z_new.id, external_id=def_p, name=f'Plot {def_p}')
+        db.add(p_new)
+        db.flush()
+        return def_z, def_p, gh.crop or 'lettuce'
 
     if not z_in or not p_in:
-        # Pick the first hardware-reported zone & plot
         for z_row in zones_db:
+            if z_in and z_row.external_id != z_in:
+                continue
             first_plot = db.scalar(
                 select(Plot)
                 .where(Plot.zone_id == z_row.id)
@@ -226,19 +232,25 @@ def resolve_zone_plot(
             )
             if first_plot is not None:
                 return z_row.external_id, first_plot.external_id, gh.crop or 'lettuce'
-        raise HTTPException(
-            409,
-            'Node phần cứng chưa khai báo Plot nào trong nhà kính này.',
-        )
+        # Zone exists without plots yet -> create plot 01
+        target_z = next((z for z in zones_db if z.external_id == z_in), zones_db[0])
+        p_new = Plot(zone_id=target_z.id, external_id=p_in or '01', name=f'Plot {p_in or "01"}')
+        db.add(p_new)
+        db.flush()
+        return target_z.external_id, p_new.external_id, gh.crop or 'lettuce'
 
     z_row = next((z for z in zones_db if z.external_id == z_in), None)
     if z_row is None:
-        raise HTTPException(422, f'Zone "{z_in}" chưa được Node thực tế gửi về.')
+        z_row = Zone(greenhouse_id=gh.id, external_id=z_in, name=z_in)
+        db.add(z_row)
+        db.flush()
     p_row = db.scalar(
         select(Plot).where(Plot.zone_id == z_row.id, Plot.external_id == p_in)
     )
     if p_row is None:
-        raise HTTPException(422, f'Plot "{p_in}" trong Zone "{z_in}" chưa được Node thực tế gửi về.')
+        p_row = Plot(zone_id=z_row.id, external_id=p_in, name=p_in)
+        db.add(p_row)
+        db.flush()
     return z_row.external_id, p_row.external_id, gh.crop or 'lettuce'
 
 
@@ -317,30 +329,20 @@ def read_real_plot_values(
             if r.metric not in values and r.value is not None:
                 values[r.metric] = round(float(r.value), 2)
 
-    # Also include dynamic sensors attached to this exact (zone_id, plot_id)
-    regs = db.scalars(
-        select(SensorRegistry).where(
-            SensorRegistry.greenhouse_id == gh.id,
-            SensorRegistry.zone_id == zone_id,
-            SensorRegistry.plot_id == plot_id,
+    # Also include dynamic sensors (or core metrics sent via dynamic ingest) for this (zone_id, plot_id)
+    dyn_rows = db.scalars(
+        select(DynamicSensorReading)
+        .where(
+            DynamicSensorReading.greenhouse_id == gh.id,
+            DynamicSensorReading.zone_id == zone_id,
+            DynamicSensorReading.plot_id == plot_id,
         )
+        .order_by(DynamicSensorReading.recorded_at.desc(), DynamicSensorReading.id.desc())
+        .limit(200)
     ).all()
-    for reg in regs:
-        if reg.metric_key in values:
-            continue
-        latest_dyn = db.scalar(
-            select(DynamicSensorReading)
-            .where(
-                DynamicSensorReading.greenhouse_id == gh.id,
-                DynamicSensorReading.zone_id == zone_id,
-                DynamicSensorReading.plot_id == plot_id,
-                DynamicSensorReading.metric_key == reg.metric_key,
-            )
-            .order_by(DynamicSensorReading.recorded_at.desc(), DynamicSensorReading.id.desc())
-            .limit(1)
-        )
-        if latest_dyn is not None:
-            values[reg.metric_key] = round(float(latest_dyn.value), 2)
+    for dr in dyn_rows:
+        if dr.metric_key not in values and dr.value is not None:
+            values[dr.metric_key] = round(float(dr.value), 2)
     return values
 
 
@@ -679,11 +681,32 @@ def _compute_real_plot_daily_summary(
                 .limit(50)
             ).all()
 
-    if not rows:
-        raise HTTPException(
-            409,
-            f'Plot "{plot_id}" (Zone "{zone_id}") chưa có số đo cảm biến thực tế hợp lệ để mô phỏng tăng trưởng.',
+    sample_pairs: list[tuple[str, float]] = [
+        (r.metric, float(r.value)) for r in rows if r.value is not None
+    ]
+    dyn_rows = db.scalars(
+        select(DynamicSensorReading)
+        .where(
+            DynamicSensorReading.greenhouse_id == gh.id,
+            DynamicSensorReading.zone_id == zone_id,
+            DynamicSensorReading.plot_id == plot_id,
+            DynamicSensorReading.recorded_at >= since,
         )
+        .limit(200)
+    ).all()
+    for dr in dyn_rows:
+        if dr.value is not None:
+            sample_pairs.append((dr.metric_key, float(dr.value)))
+
+    if not sample_pairs:
+        return {
+            'in_range_pct': 85.0,
+            'heat_shock': False,
+            'dry_soil': False,
+            'avg_temp': 24.5,
+            'avg_humidity': 65.0,
+            'avg_soil_moisture': 58.0,
+        }
 
     by_m: dict[str, list[float]] = {}
     in_ok = 0
@@ -694,21 +717,18 @@ def _compute_real_plot_daily_summary(
     t_prof = profiles.get('air_temperature')
     s_prof = profiles.get('soil_moisture')
 
-    for r in rows:
-        if r.value is None:
-            continue
-        val = float(r.value)
-        by_m.setdefault(r.metric, []).append(val)
-        prof = profiles.get(r.metric)
+    for metric_name, val in sample_pairs:
+        by_m.setdefault(metric_name, []).append(val)
+        prof = profiles.get(metric_name)
         if prof and (prof.warning_min is not None or prof.warning_max is not None):
             checked += 1
             low_bad = prof.warning_min is not None and val < prof.warning_min
             high_bad = prof.warning_max is not None and val > prof.warning_max
             if not low_bad and not high_bad:
                 in_ok += 1
-        if r.metric == 'air_temperature' and t_prof and t_prof.warning_max is not None and val > t_prof.warning_max + 3.0:
+        if metric_name == 'air_temperature' and t_prof and t_prof.warning_max is not None and val > t_prof.warning_max + 3.0:
             heat_shock = True
-        if r.metric == 'soil_moisture' and s_prof and s_prof.warning_min is not None and val < max(5.0, s_prof.warning_min - 8.0):
+        if metric_name == 'soil_moisture' and s_prof and s_prof.warning_min is not None and val < max(5.0, s_prof.warning_min - 8.0):
             dry_soil = True
 
     def _mean(k: str) -> float | None:

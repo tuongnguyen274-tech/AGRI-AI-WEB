@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from database import Greenhouse,db_session
 from gateway import GatewayConfig,GatewayWorkerStatus,MonitoringProfile,METRICS,generate_gateway,profile_for,rollup_closed_days,evaluate,describe_threshold,plot_health_status
-from sim_models import SensorRegistry
+from sim_models import SensorRegistry,effective_profile,load_plot_overrides
 
 class Range(BaseModel):
  minimum:float
@@ -82,6 +82,7 @@ def make_gateway_router(get_user):
   cfg=db.get(GatewayConfig,greenhouse_id)
   maximum_age=max(45,(cfg.interval_seconds*3 if cfg else 45))
   profiles=profile_for(db,greenhouse_id,'dummy')
+  overrides=load_plot_overrides(db,greenhouse_id)
   dyn_map={r.metric_key:(r.display_name,r.unit) for r in db.scalars(select(SensorRegistry).where(SensorRegistry.greenhouse_id==greenhouse_id)).all()}
   rows=db.scalars(select(GatewayReading).where(GatewayReading.greenhouse_id==greenhouse_id)
      .order_by(GatewayReading.recorded_at.desc(),GatewayReading.id.desc()).limit(10000)).all()
@@ -92,10 +93,11 @@ def make_gateway_router(get_user):
    seen.add(key)
    ts=r.recorded_at if r.recorded_at.tzinfo else r.recorded_at.replace(tzinfo=timezone.utc)
    freshness='fresh' if 0<=(now-ts).total_seconds()<=maximum_age else 'stale'
-   classification=evaluate(r.value,profiles.get(r.metric)) if freshness=='fresh' else 'unknown'
+   eff_prof=effective_profile(profiles,overrides,r.zone_id,r.plot_id,r.metric)
+   classification=evaluate(r.value,eff_prof) if freshness=='fresh' else 'unknown'
    unit_str=METRICS[r.metric][1] if r.metric in METRICS else dyn_map.get(r.metric,('',''))[1]
    label_str=METRICS[r.metric][0] if r.metric in METRICS else dyn_map.get(r.metric,(r.metric,''))[0]
-   reason=(describe_threshold(r.value,profiles.get(r.metric),classification,unit_str) if freshness=='fresh' else 'Stale')
+   reason=(describe_threshold(r.value,eff_prof,classification,unit_str) if freshness=='fresh' else 'Stale')
    readings.append({'zone_id':r.zone_id,'plot_id':r.plot_id,'metric':r.metric,'label':label_str,'value':r.value if freshness=='fresh' else None,
                     'unit':unit_str, 'status':freshness,
                     'classification':classification,'reason':reason,'timestamp':ts.isoformat(),'provenance':'SIMULATED'})

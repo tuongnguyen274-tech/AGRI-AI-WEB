@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 
 from database import User, AuthSession, Greenhouse, IoTDevice, RealTelemetryDisplayConfig, DevicePairing, Zone, Plot, PlotMeasurement, SensorQualityEvent, db_session, init_db, engine
-from telemetry import Telemetry, save_telemetry
+from telemetry import Telemetry, save_telemetry, METRICS as TELEMETRY_V1_METRICS
 from dummy_database import DummyReading, DummyLayout, create_demo_reading, build_dummy_zones
 from sensor_database import SensorReading
 from gateway import GatewayReading, GatewayConfig, MonitoringProfile, DailyAverage
@@ -30,10 +30,12 @@ from sim_models import (
     DynamicSensorReading,
     PlotThresholdOverride,
     PlotActuatorState,
+    effective_profile,
+    load_plot_overrides,
     ensure_sim_zone_plot_schema,
 )
 from sim_api import make_sim_router, register_or_discover_sensor
-from auto_control_service import start_auto_control_background_loop
+from auto_control_service import evaluate_hysteresis_control, start_auto_control_background_loop
 from edge_vision_api import make_edge_vision_router
 
 SECRET_KEY = os.getenv('SECRET_KEY', '')
@@ -405,13 +407,74 @@ class DeviceDynamicTelemetryInput(BaseModel):
     metrics: dict[str, float] = Field(min_length=1, max_length=24)
 
 @app.post('/api/device/telemetry')
-def device_telemetry(body:Telemetry, request:Request, db:Session=Depends(db_session)):
+async def device_telemetry(request:Request, db:Session=Depends(db_session)):
     key=request.headers.get('x-device-key','')
     if len(key)<32: raise HTTPException(401,'Missing device key')
     device=db.scalar(select(IoTDevice).where(IoTDevice.token_hash==token_digest(key)))
     if device is None: raise HTTPException(401,'Unknown device key')
-    check_greenhouse_mode(db.get(Greenhouse,device.greenhouse_id),'real')
-    return save_telemetry(db,device,body)
+    gh=db.get(Greenhouse,device.greenhouse_id)
+    check_greenhouse_mode(gh,'real')
+
+    raw_payload = await request.json()
+    if not isinstance(raw_payload, dict):
+        raise HTTPException(422, 'Expected JSON object')
+
+    # Split out any Plug-and-Play unknown sensor keys so core Telemetry v1 validation stays strict
+    raw_metrics = raw_payload.get('metrics')
+    dynamic_extras: dict[str, float] = {}
+    core_metrics: dict = {}
+    if isinstance(raw_metrics, dict):
+        for m_name, m_val in raw_metrics.items():
+            if m_name in TELEMETRY_V1_METRICS:
+                core_metrics[m_name] = m_val
+            elif isinstance(m_val, (int, float)):
+                dynamic_extras[m_name] = float(m_val)
+            elif isinstance(m_val, dict) and m_val.get('quality', 'OK') == 'OK' and isinstance(m_val.get('value'), (int, float)):
+                dynamic_extras[m_name] = float(m_val['value'])
+
+    extra_field = raw_payload.get('extra_metrics')
+    if isinstance(extra_field, dict):
+        for m_name, m_val in extra_field.items():
+            if isinstance(m_val, (int, float)):
+                dynamic_extras[m_name] = float(m_val)
+
+    clean_payload = {k: v for k, v in raw_payload.items() if k != 'extra_metrics'}
+    result = {'ok': True, 'measurements_saved': 0}
+    if core_metrics or not dynamic_extras:
+        clean_payload['metrics'] = core_metrics if core_metrics else raw_metrics
+        try:
+            validated = Telemetry.model_validate(clean_payload)
+        except Exception as exc:
+            raise HTTPException(422, str(exc)) from exc
+        result = save_telemetry(db, device, validated)
+        z_ext, p_ext = validated.zone_id, validated.plot_id
+    else:
+        z_ext = str(raw_payload.get('zone_id') or 'zone-1').strip()
+        p_ext = str(raw_payload.get('plot_id') or '01').strip()
+
+    if dynamic_extras:
+        discovered_list = []
+        for d_key, d_val in dynamic_extras.items():
+            reg, is_new = register_or_discover_sensor(
+                db, gh, z_ext, p_ext, d_key, d_val, device=device
+            )
+            discovered_list.append({'metric_key': d_key, 'newly_discovered': is_new})
+        db.commit()
+        result['auto_discovered_sensors'] = discovered_list
+
+    # Run closed-loop Auto-Pilot Hysteresis check on incoming real hardware telemetry
+    st = db.scalar(
+        select(SimulationState).where(
+            SimulationState.greenhouse_id == gh.id,
+            SimulationState.zone_id == z_ext,
+            SimulationState.plot_id == p_ext,
+        )
+    )
+    if st and st.auto_pilot_enabled:
+        evaluate_hysteresis_control(db, gh, None, z_ext, p_ext)
+        db.commit()
+
+    return result
 
 @app.post('/api/device/telemetry-dynamic')
 def device_telemetry_dynamic(body:DeviceDynamicTelemetryInput, request:Request, db:Session=Depends(db_session)):
@@ -505,8 +568,11 @@ def latest_telemetry(greenhouse_id:int, user:User=Depends(current_user), db:Sess
             k=(r.device_id,zone.external_id,plot.external_id,r.metric)
             if k not in found or aware(r.recorded_at)>aware(found[k].recorded_at):found[k]=r
     profiles=profile_for(db,greenhouse_id,'real')
-    measurements=[];plots={}
+    overrides=load_plot_overrides(db,greenhouse_id)
+    dyn_label_map={r.metric_key:(r.display_name,r.unit) for r in db.scalars(select(SensorRegistry).where(SensorRegistry.greenhouse_id==greenhouse_id)).all()}
+    measurements=[];plots={};seen_zp_metric=set()
     for (device_id,zone_id,plot_id,metric),reading in found.items():
+        seen_zp_metric.add((zone_id,plot_id,metric))
         ts=aware(reading.recorded_at);age=(now-ts).total_seconds()
         device_state=result[device_id]['status']
         quality=reading.quality
@@ -517,15 +583,38 @@ def latest_telemetry(greenhouse_id:int, user:User=Depends(current_user), db:Sess
         else:status='fresh'
         valid=status=='fresh' and quality=='OK'
         value=reading.value if valid else None
-        classification=evaluate(value,profiles.get(metric)) if valid else 'unknown'
+        eff_prof=effective_profile(profiles,overrides,zone_id,plot_id,metric)
+        classification=evaluate(value,eff_prof) if valid else 'unknown'
         reason=({'invalid':'Invalid sensor event','missing':'Missing sensor event',
                  'stale':'Stale reading','disconnected':'Device disconnected'}
-                .get(status,describe_threshold(value,profiles.get(metric),classification,reading.unit)))
-        measurements.append({'zone_id':zone_id,'plot_id':plot_id,'metric':metric,'value':value,
+                .get(status,describe_threshold(value,eff_prof,classification,reading.unit)))
+        lbl=dyn_label_map.get(metric,(None,''))[0]
+        item={'zone_id':zone_id,'plot_id':plot_id,'metric':metric,'value':value,
             'unit':reading.unit,'quality':quality,'provenance':reading.provenance,'timestamp':ts.isoformat(),
-            'status':status,'classification':classification,'reason':reason,'device_id':result[device_id]['hardware_id']})
+            'status':status,'classification':classification,'reason':reason,'device_id':result[device_id]['hardware_id']}
+        if lbl:item['label']=lbl
+        measurements.append(item)
         identity=(zone_id,plot_id)
         plots.setdefault(identity,[]).append((status,classification,reason))
+
+    # Also surface DynamicSensorReadings on Real Greenhouses even before an IoTDevice is paired
+    dyn_rows=db.scalars(select(DynamicSensorReading).where(DynamicSensorReading.greenhouse_id==greenhouse_id)
+        .order_by(DynamicSensorReading.recorded_at.desc(),DynamicSensorReading.id.desc()).limit(500)).all()
+    for dr in dyn_rows:
+        z_id,p_id=dr.zone_id or 'zone-1',dr.plot_id or '01'
+        if (z_id,p_id,dr.metric_key) in seen_zp_metric:continue
+        seen_zp_metric.add((z_id,p_id,dr.metric_key))
+        ts=aware(dr.recorded_at);age=(now-ts).total_seconds()
+        status='fresh' if -300<=age<=max(freshness_limit,300) else 'stale'
+        val=dr.value if status=='fresh' else None
+        eff_prof=effective_profile(profiles,overrides,z_id,p_id,dr.metric_key)
+        classification=evaluate(val,eff_prof) if status=='fresh' else 'unknown'
+        lbl,u_str=dyn_label_map.get(dr.metric_key,(dr.metric_key,''))
+        reason=describe_threshold(val,eff_prof,classification,u_str) if status=='fresh' else 'Stale reading'
+        measurements.append({'zone_id':z_id,'plot_id':p_id,'metric':dr.metric_key,'label':lbl,'value':val,
+            'unit':u_str,'quality':'OK','provenance':'REAL','timestamp':ts.isoformat(),
+            'status':status,'classification':classification,'reason':reason,'device_id':'DYNAMIC-NODE'})
+        plots.setdefault((z_id,p_id),[]).append((status,classification,reason))
     plot_statuses=[]
     for (zone_id,plot_id),states in plots.items():
         overall=plot_health_status([(status,health) for status,health,_ in states])
