@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/styles.css?v=0.11.5">
   <script defer src="/js/common.js?v=20261207-bell-removed-3"></script>
   <script defer src="/js/growth.js?v=0.11.9"></script>
+  <script defer src="/js/ai_sim_ui.js?v=0.13.0"></script>
 </head>
 <body>
   <div id="site-header"></div>
@@ -20,6 +21,62 @@
     </div>
     <nav class="analytics-nav" aria-label="Greenhouse sections"></nav>
     <p id="growth-message" role="status" aria-live="polite"></p>
+
+    <section class="card ai-sim-hub" id="ai-sim-hub">
+      <div class="ai-sim-top">
+        <div>
+          <div class="kicker">AI CLOSED-LOOP · DISCRETE GROWTH SIMULATOR · AUTO-DISCOVERY</div>
+          <h3 style="margin:4px 0">🤖 Trung tâm Điều khiển Phản xạ AI &amp; Mô phỏng Sinh trưởng</h3>
+          <p class="muted" style="margin:0">Kiến trúc lai 2 tầng: Gemini làm bộ não chiến lược cập nhật ngưỡng &amp; đánh giá sinh trưởng — Python điều khiển phản xạ Hysteresis mỗi 3 giây.</p>
+        </div>
+        <label class="autopilot-switch">
+          <input type="checkbox" id="autopilot-toggle">
+          <span id="autopilot-mode-text">Auto-Pilot: TẮT</span>
+        </label>
+      </div>
+
+      <div class="ai-sim-kpis">
+        <div class="ai-kpi-box"><small>Chu kỳ mô phỏng</small><strong id="sim-kpi-day">Ngày 0 / 30</strong></div>
+        <div class="ai-kpi-box"><small>Giai đoạn cây</small><strong id="sim-kpi-stage">🌱 Seedling</strong></div>
+        <div class="ai-kpi-box"><small>Chiều cao ước tính</small><strong id="sim-kpi-height">4.0 cm</strong></div>
+        <div class="ai-kpi-box"><small>Điểm sức khỏe</small><strong id="sim-kpi-health">100 / 100</strong></div>
+      </div>
+
+      <div class="ai-toolbar">
+        <button type="button" class="ai-btn primary-sim" id="btn-sim-next-day">⏭ Next Day (+1 Ngày ảo qua AI)</button>
+        <button type="button" class="ai-btn" id="btn-sim-auto-play">▶ Tự chạy ngày ảo (6s/ngày)</button>
+        <button type="button" class="ai-btn warn-sim" id="btn-fault-heat">🔥 Giả lập trời nóng 35.5°C</button>
+        <button type="button" class="ai-btn warn-sim" id="btn-fault-drought">🏜️ Giả lập đất khô 22%</button>
+        <button type="button" class="ai-btn discover-sim" id="btn-discover-demo">🔌 Cắm cảm biến mới (CO₂ + BH1750 Lux)</button>
+        <button type="button" class="ai-btn" id="btn-sim-reset">↺ Reset mô phỏng</button>
+      </div>
+
+      <form id="custom-sensor-form" class="custom-sensor-bar">
+        <strong>🧪 Test Plug-and-Play cảm biến bất kỳ:</strong>
+        <input type="text" id="custom-sensor-key" placeholder="Mã cảm biến (vd: uv_index, nh3_ppm)" maxlength="60" required>
+        <input type="number" id="custom-sensor-val" placeholder="Giá trị mẫu (vd: 7.5)" step="any" required style="width:165px">
+        <button type="submit" class="ai-btn discover-sim">Gửi gói Telemetry lạ</button>
+      </form>
+
+      <p id="ai-sim-status" class="muted" role="status" aria-live="polite" style="font-weight:600;color:#2f5a12"></p>
+
+      <h4 style="margin:10px 0 6px">⚡ Trạng thái Actuator thời gian thực (Auto-Control Hysteresis)</h4>
+      <div id="ai-actuator-strip" class="actuator-strip"></div>
+
+      <h4 style="margin:12px 0 6px">📡 Thẻ cảm biến &amp; Ngưỡng động (Polling 2.5s · Tự động chèn thẻ mới không cần F5)</h4>
+      <div id="dyn-sensor-grid" class="dyn-sensor-grid"></div>
+
+      <div class="ai-sim-dual">
+        <div class="card" style="margin:0">
+          <h4 style="margin-top:0">📈 Biểu đồ tăng trưởng theo ngày ảo (Chiều cao &amp; Sức khỏe)</h4>
+          <div id="ai-growth-chart"></div>
+        </div>
+        <div class="card" style="margin:0">
+          <h4 style="margin-top:0">📝 Nhật ký Nông học AI &amp; Log Auto-Control</h4>
+          <div id="ai-log-feed" class="ai-log-feed"></div>
+        </div>
+      </div>
+    </section>
 
     <section class="card growth-section">
       <h3>1. Add a crop</h3>

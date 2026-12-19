@@ -3,6 +3,8 @@
 Agri.ready.then(async user => {
   if (!user) return location.replace('/login');
   const id = location.pathname.split('/').filter(Boolean).at(-1);
+  const simHubLink = document.getElementById('open-ai-sim-hub');
+  if (simHubLink) simHubLink.href = `/greenhouses/${id}/growth-simulation`;
   const modeSelect = document.getElementById('sensor-mode');
   const key = `agri-gh-mode-${user.id}-${id}`;
   // Greenhouse data source is fixed by its backend type, not browser preferences.

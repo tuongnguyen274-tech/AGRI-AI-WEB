@@ -1,5 +1,7 @@
 # AGRI-AI — Complete cold-start & real ESP32 demo guide
 
+> 📘 **Tài liệu 3 Tính năng AI mới (Auto-Control Hysteresis · Mô phỏng Sinh trưởng LLM · Plug-and-Play Sensor Auto-Discovery):** Xem chi tiết kiến trúc và kịch bản demo tại [README_TINH_NANG_AI.md](README_TINH_NANG_AI.md).
+
 **Use this README every time you switch on the computer.** Nothing is assumed to be running. Wi-Fi, local IP, Windows terminal, Docker and device connections may all have changed since yesterday.
 
 **Working project folder (your Windows PC):** `D:\classies\DOAN\AGRI-AI-WEB`  

@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/styles.css?v=0.12.4-ai-merge">
   <script defer src="/js/common.js?v=20261207-bell-removed-3"></script>
   <script defer src="/js/health_ui.js?v=0.12.7-camera-location"></script>
+  <script defer src="/js/edge_vision_ui.js?v=0.13.0"></script>
   <script defer src="/js/analytics.js?v=0.11.3"></script>
   <script defer src="/js/monitoring.js?v=0.11.3"></script>
 </head>
@@ -37,6 +38,31 @@
       <div id="health-details" class="compact-entries"></div></section>
 <section class="card">
       <h3>Plant vision</h3>
+      <div id="edge-ai-stream-card" class="ai-sim-hub" style="margin:12px 0;padding:14px;border-radius:12px">
+        <div class="ai-sim-top" style="padding-bottom:10px">
+          <div>
+            <div class="kicker">EDGE AI NODE · WEBSOCKET OUTBOUND PUSH</div>
+            <h4 style="margin:3px 0">🖥️ Live YOLOv8 Edge Detection Stream (Laptop Edge / Raspberry Pi / MiniPC)</h4>
+            <p class="muted" style="margin:0;font-size:13px">Nhận luồng video đã vẽ khung nhận diện YOLOv8 thời gian thực qua WebSocket và tự động tạo cảnh báo khi phát hiện <code>abnormal_leaf</code>.</p>
+          </div>
+          <span id="edge-ai-online-badge" class="badge">⚪ Đang kiểm tra Edge Node...</span>
+        </div>
+
+        <div id="edge-ai-kpis" class="ai-sim-kpis"></div>
+
+        <div class="ai-toolbar">
+          <button id="edge-ai-btn-toggle" type="button" class="ai-btn primary-sim">▶ Xem Live Stream Detection</button>
+          <button id="edge-ai-btn-snapshot" type="button" class="ai-btn discover-sim" disabled>📸 Chụp lưu vào Hồ sơ Vision &amp; AI</button>
+        </div>
+
+        <p id="edge-ai-msg" class="muted" role="status" aria-live="polite" style="font-weight:600;color:#2f5a12"></p>
+
+        <div style="margin:10px 0;text-align:center">
+          <img id="edge-ai-live-img" hidden alt="Live Edge AI YOLOv8 Detection Stream" style="width:100%;max-width:760px;max-height:440px;object-fit:contain;border-radius:10px;border:2px solid #75b832;background:#122014">
+        </div>
+
+        <div id="edge-ai-findings" style="margin-top:8px;font-size:13px"></div>
+      </div>
       <div id="plant-vision-panel">
         <p class="muted">Camera health detection and leaf analysis will appear here when a camera is connected.</p>
       </div>

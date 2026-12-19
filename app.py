@@ -23,6 +23,10 @@ from operations_service import apply_feedback
 from virtual_devices import VirtualActuator, VirtualAction, make_virtual_router
 from vision_api import VisionScan, make_vision_router
 from assistant_api import make_assistant_router
+from sim_models import SimulationState, SimulationRun, SensorRegistry, DynamicSensorReading
+from sim_api import make_sim_router
+from auto_control_service import start_auto_control_background_loop
+from edge_vision_api import make_edge_vision_router
 
 SECRET_KEY = os.getenv('SECRET_KEY', '')
 if os.getenv('ENVIRONMENT') == 'production' and len(SECRET_KEY) < 32:
@@ -154,7 +158,10 @@ async def security_headers(request:Request, call_next):
     response.headers['X-Content-Type-Options']='nosniff'
     response.headers['Referrer-Policy']='strict-origin-when-cross-origin'
     response.headers['X-Frame-Options']='DENY'
-    response.headers['Content-Security-Policy']="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: https://images.unsplash.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    if not secure_cookie and request.url.path == '/api/docs':
+        response.headers['Content-Security-Policy']="default-src 'self'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data: https://fastapi.tiangolo.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    else:
+        response.headers['Content-Security-Policy']="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: https://images.unsplash.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     if secure_cookie: response.headers['Strict-Transport-Security']='max-age=31536000; includeSubDomains'
     return response
 
@@ -499,6 +506,13 @@ app.include_router(make_health_router(current_user))
 app.include_router(make_virtual_router(current_user))
 app.include_router(make_vision_router(current_user))
 app.include_router(make_assistant_router(current_user))
+app.include_router(make_sim_router(current_user))
+app.include_router(make_edge_vision_router(current_user))
+
+
+@app.on_event('startup')
+def _start_autopilot_worker():
+    start_auto_control_background_loop(3.0)
 
 @app.post('/api/device/command-feedback')
 def command_feedback(body:Feedback, request:Request, db:Session=Depends(db_session)):

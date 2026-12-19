@@ -8,7 +8,7 @@ from math import exp
 from typing import Literal
 import urllib.request
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -24,6 +24,14 @@ from operations_service import ACTIONS
 from virtual_devices import VirtualActuator
 from vision_api import VisionScan
 from rag_service import retrieve_agronomy_context
+from llm_services import (
+    SensorDiscoveryOutput,
+    ThresholdUpdate,
+    apply_llm_thresholds,
+    discover_sensor_with_llm,
+)
+from sim_models import SimulationState
+from auto_control_service import evaluate_hysteresis_control
 
 VIRTUAL_ACTIONS = {
     'fan': ('ON', 'OFF'),
@@ -84,6 +92,8 @@ class SuggestedAction(BaseModel):
 class AssistantOutput(BaseModel):
     answer: str
     suggested_actions: list[SuggestedAction] = Field(default_factory=list)
+    threshold_updates: list[ThresholdUpdate] = Field(default_factory=list)
+    auto_stabilize: bool = False
 
 
 SYSTEM_PROMPT = """Bạn là AGRI-AI Assistant — chuyên gia vận hành nhà kính và hỗ trợ nông nghiệp dựa trên loài cây khai báo trong ngữ cảnh.
@@ -92,7 +102,8 @@ Quy tắc bắt buộc:
 1. Chỉ dựa vào dữ liệu thực tế trong [Dữ liệu nhà kính hiện tại], hình ảnh đính kèm (nếu có) và phác đồ trong [Tài liệu kỹ thuật nông học tham khảo (RAG)]. Tuyệt đối không tự bịa chỉ số cảm biến.
 2. Khi có ảnh từ YOLOv8 đính kèm, hãy quan sát trực tiếp các vùng lá được khoanh khung `abnormal_leaf`: mô tả dấu hiệu thấy trên ảnh (vàng lá/mất diệp lục, cháy mép/tipburn, đốm nâu/nấm, xoăn lá, héo rũ hay sâu ăn lá), sau đó đối chiếu với nhiệt độ, độ ẩm, VPD, pH, EC để dự đoán nguyên nhân khả thi nhất (nêu rõ đây là chẩn đoán sơ bộ dựa trên ảnh + cảm biến).
 3. Không khẳng định đã tự động bật/tắt thiết bị. Chỉ đề xuất hành động trong mảng `suggested_actions` cho các thiết bị ĐƯỢC PHÉP điều khiển và trạng thái mong muốn KHÁC trạng thái hiện tại. Nếu không cần thao tác thiết bị, trả `suggested_actions: []`.
-4. Trả lời bằng tiếng Việt trong trường `answer` (tối thiểu 4-6 câu đầy đủ, không chỉ ghi tiêu đề rồi dừng), dùng Markdown gọn gàng (`**in đậm**`, gạch đầu dòng `- `) gồm đủ 3 phần:
+4. Nếu người dùng yêu cầu chỉnh ngưỡng (threshold) hoặc giai đoạn cây trồng cần cập nhật ngưỡng an toàn, điền vào `threshold_updates` (tên metric chuẩn: `air_temperature`, `air_humidity`, `soil_moisture`, `soil_temperature`, `ph`, `ec`, `light_lux`, `co2_ppm`) và đặt `auto_stabilize: true` nếu cần hệ thống tự động ổn định môi trường về ngưỡng mới. Nếu không cần đổi ngưỡng, trả `threshold_updates: []` và `auto_stabilize: false`.
+5. Trả lời bằng tiếng Việt trong trường `answer` (tối thiểu 4-6 câu đầy đủ, không chỉ ghi tiêu đề rồi dừng), dùng Markdown gọn gàng (`**in đậm**`, gạch đầu dòng `- `) gồm đủ 3 phần:
    - **Đánh giá nhanh & quan sát hình ảnh:** ...
    - **Dự đoán nguyên nhân (kết hợp ảnh + cảm biến):** ...
    - **Hành động đề xuất:** (2-3 gạch đầu dòng cụ thể).
@@ -375,6 +386,7 @@ def make_assistant_router(get_user):
     def chat(
         greenhouse_id: int,
         body: ChatRequest,
+        _client: str = Header(default='web', alias='x-agri-client'),
         user=Depends(get_user),
         db: Session = Depends(db_session),
     ):
@@ -458,11 +470,17 @@ def make_assistant_router(get_user):
                     'source': 'SIMULATED' if gh.is_simulator else 'REAL',
                 }
 
+            applied_thresholds: list[dict] = []
+            auto_stabilize = False
             if provider == 'ollama':
                 try:
                     parsed = AssistantOutput.model_validate(json.loads(raw_text))
                     actions = filter_valid_actions(parsed.suggested_actions, valid_targets)
                     answer = parsed.answer.strip() or raw_text
+                    applied_thresholds = apply_llm_thresholds(
+                        db, gh, parsed.threshold_updates, source='assistant'
+                    )
+                    auto_stabilize = bool(parsed.auto_stabilize)
                 except Exception:
                     answer = raw_text
                     actions = []
@@ -470,6 +488,21 @@ def make_assistant_router(get_user):
                 parsed = AssistantOutput.model_validate(json.loads(raw_text))
                 actions = filter_valid_actions(parsed.suggested_actions, valid_targets)
                 answer = parsed.answer.strip() or 'Không có nội dung phản hồi.'
+                applied_thresholds = apply_llm_thresholds(
+                    db, gh, parsed.threshold_updates, source='assistant'
+                )
+                auto_stabilize = bool(parsed.auto_stabilize)
+
+            if auto_stabilize:
+                st = db.scalar(select(SimulationState).where(SimulationState.greenhouse_id == gh.id))
+                if st is None:
+                    st = SimulationState(greenhouse_id=gh.id, auto_pilot_enabled=True)
+                    db.add(st)
+                    db.flush()
+                else:
+                    st.auto_pilot_enabled = True
+                evaluate_hysteresis_control(db, gh)
+                db.commit()
 
         except HTTPException:
             raise
@@ -486,6 +519,8 @@ def make_assistant_router(get_user):
         return {
             'answer': answer,
             'suggested_actions': actions,
+            'threshold_updates': applied_thresholds,
+            'auto_stabilize': auto_stabilize,
             'source': 'SIMULATED' if gh.is_simulator else 'REAL',
             'provider': provider,
             'rag_sources': rag_sources,

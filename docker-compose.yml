@@ -11,6 +11,7 @@ services:
       OLLAMA_URL: ${OLLAMA_URL:-http://host.docker.internal:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5vl:3b}
       VISION_SERVICE_URL: ${VISION_SERVICE_URL:-http://vision:8001}
+      EDGE_VISION_TOKEN: ${EDGE_VISION_TOKEN:-agri-edge-dev-token}
       ENVIRONMENT: development
     depends_on:
       db:

@@ -274,7 +274,7 @@ function formatAssistantMarkdown(text) {
       }));
     }
 
-    function addMessage(role, text, actions = []) {
+    function addMessage(role, text, actions = [], thresholdUpdates = [], autoStabilize = false) {
       const box = document.createElement('div');
       box.className = 'workspace-message ' + (role === 'You' ? 'from-user' : 'from-assistant');
 
@@ -285,6 +285,23 @@ function formatAssistantMarkdown(text) {
         body.innerHTML = formatAssistantMarkdown(text);
       }
       box.append(body);
+
+      if (role !== 'You' && ((Array.isArray(thresholdUpdates) && thresholdUpdates.length) || autoStabilize)) {
+        const thrBox = document.createElement('div');
+        thrBox.style.cssText = 'margin-top:10px;padding:10px 12px;border-radius:10px;background:#eaf9d8;border:1px solid #a7db70;font-size:13px;color:#275206';
+        const lines = [];
+        if (Array.isArray(thresholdUpdates) && thresholdUpdates.length) {
+          lines.push('<strong>✨ AI Updated Threshold (Đã qua Hard Safety Bounds):</strong>');
+          for (const t of thresholdUpdates) {
+            lines.push(`• <code>${escape(t.metric)}</code>: <strong>${escape(t.min)} – ${escape(t.max)}</strong> (${escape(t.reason || '')})`);
+          }
+        }
+        if (autoStabilize) {
+          lines.push('<div><strong>🤖 Auto-Pilot Hysteresis:</strong> Đã tự động kích hoạt chế độ ổn định môi trường!</div>');
+        }
+        thrBox.innerHTML = lines.join('<br>');
+        box.append(thrBox);
+      }
 
       if (role !== 'You' && Array.isArray(actions) && actions.length) {
         const actionWrap = document.createElement('div');
@@ -358,8 +375,10 @@ function formatAssistantMarkdown(text) {
         });
         loadingBox.remove();
         const actions = result.suggested_actions || [];
-        addMessage('Assistant', result.answer, actions);
-        savedMessages.push({ role: 'model', text: result.answer, actions });
+        const thresholdUpdates = result.threshold_updates || [];
+        const autoStabilize = Boolean(result.auto_stabilize);
+        addMessage('Assistant', result.answer, actions, thresholdUpdates, autoStabilize);
+        savedMessages.push({ role: 'model', text: result.answer, actions, thresholdUpdates, autoStabilize });
         saveChatState();
       } catch (error) {
         loadingBox.textContent = `Assistant (Lỗi): ${error.message}`;
@@ -373,7 +392,13 @@ function formatAssistantMarkdown(text) {
     savedMessages = loadChatState();
     if (savedMessages.length > 0) {
       for (const item of savedMessages) {
-        addMessage(item.role === 'user' ? 'You' : 'Assistant', item.text, item.actions || []);
+        addMessage(
+          item.role === 'user' ? 'You' : 'Assistant',
+          item.text,
+          item.actions || [],
+          item.thresholdUpdates || [],
+          Boolean(item.autoStabilize)
+        );
       }
       saveChatState(); // Làm mới mốc thời gian hoạt động
     } else {

@@ -46,7 +46,7 @@ JAVASCRIPT_FILES = {
     "common.js", "home.js", "auth.js", "greenhouses.js",
     "greenhouse.js", "profile.js", "analytics.js", "workspace.js",
     "gateway_ui.js", "growth.js", "operations_ui.js", "health_ui.js",
-    "monitoring.js", "settings_page.js",
+    "monitoring.js", "settings_page.js", "ai_sim_ui.js", "edge_vision_ui.js",
 }
 
 
