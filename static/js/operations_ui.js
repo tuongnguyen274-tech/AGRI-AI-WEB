@@ -139,15 +139,16 @@ Agri.ready.then(async user => {
     const result = await api('/virtual-devices');
     const actions = {fan: ['ON', 'OFF'], pump: ['ON', 'OFF'],
                      light: ['ON', 'OFF'], roof: ['OPEN', 'CLOSE', 'STOP']};
-    root.innerHTML = `
+    const vHost = document.getElementById('virtual-devices-host') || root;
+    vHost.innerHTML = `
       <section class="card">
         <h3>Try device controls</h3>
-        <p class="muted">These are virtual demo devices. Buttons change saved simulated states only, not physical equipment or MQTT messages.</p>
+        <p class="muted">These are virtual demo devices. Auto-Pilot above also switches these devices ON/OFF automatically via Hysteresis.</p>
         <div class="virtual-device-grid">
           ${result.devices.map(device => `
             <article class="virtual-device-card">
               <h4>${esc(device.label)}</h4>
-              <p>Current state: <strong>${esc(device.state)}</strong></p>
+              <p>Current state: <strong data-vstate="${esc(device.kind)}">${esc(device.state)}</strong></p>
               <div class="operation-actions">
                 ${actions[device.kind].map(action => `
                   <button data-virtual-kind="${esc(device.kind)}" data-virtual-action="${action}">${action}</button>
@@ -159,11 +160,13 @@ Agri.ready.then(async user => {
       </section>
       <section class="card">
         <h3>Recent simulated actions</h3>
+        <div id="virtual-history-list">
         ${result.history.length ? result.history.map(entry => `
           <div class="operation-entry">${esc(entry.kind)} · ${esc(entry.action)} <small>${date(entry.at)}</small></div>
         `).join('') : '<p class="muted">No simulated actions yet.</p>'}
+        </div>
       </section>`;
-    for (const button of root.querySelectorAll('[data-virtual-kind]')) {
+    for (const button of vHost.querySelectorAll('[data-virtual-kind]')) {
       button.addEventListener('click', async () => {
         button.disabled = true;
         try {
@@ -178,6 +181,142 @@ Agri.ready.then(async user => {
           button.disabled = false;
         }
       });
+    }
+  }
+
+  async function refreshVirtualStates() {
+    const vHost = document.getElementById('virtual-devices-host');
+    if (!vHost) return;
+    const result = await api('/virtual-devices');
+    for (const d of result.devices) {
+      const el = vHost.querySelector(`[data-vstate="${d.kind}"]`);
+      if (el) el.textContent = d.state;
+    }
+    const hist = document.getElementById('virtual-history-list');
+    if (hist) {
+      hist.innerHTML = result.history.length ? result.history.map(entry => `
+        <div class="operation-entry">${esc(entry.kind)} · ${esc(entry.action)} <small>${date(entry.at)}</small></div>
+      `).join('') : '<p class="muted">No simulated actions yet.</p>';
+    }
+  }
+
+  let opsZones = [];
+  function opsZoneId() { return document.getElementById('ops-autopilot-zone')?.value || ''; }
+  function opsPlotId() { return document.getElementById('ops-autopilot-plot')?.value || ''; }
+
+  async function setupOpsAutoPilotBar() {
+    const zSel = document.getElementById('ops-autopilot-zone');
+    const pSel = document.getElementById('ops-autopilot-plot');
+    const toggle = document.getElementById('ops-autopilot-toggle');
+    const adaptBtn = document.getElementById('ops-ai-adapt-btn');
+    const msgEl = document.getElementById('ops-autopilot-msg');
+    if (!zSel || !pSel || !toggle) return;
+
+    const layout = await api('/layout');
+    opsZones = Array.isArray(layout.zones) ? layout.zones : [];
+    if (!gh.is_simulator && !opsZones.length) {
+      opsZones = [{ id: 'zone-1', name: 'Zone 1 (Node mặc định)', plots: [{ id: '01', name: 'Plot 01' }] }];
+    }
+
+    function fillPlots() {
+      pSel.replaceChildren();
+      const zObj = opsZones.find(z => String(z.id) === zSel.value);
+      for (const p of (zObj?.plots || [])) {
+        const o = document.createElement('option');
+        o.value = String(p.id);
+        o.textContent = p.name || String(p.id);
+        pSel.append(o);
+      }
+    }
+
+    zSel.replaceChildren();
+    for (const z of opsZones) {
+      const o = document.createElement('option');
+      o.value = String(z.id);
+      o.textContent = z.name || String(z.id);
+      zSel.append(o);
+    }
+    fillPlots();
+
+    zSel.addEventListener('change', async () => { fillPlots(); await refreshOpsAutoPilot(); });
+    pSel.addEventListener('change', refreshOpsAutoPilot);
+
+    toggle.addEventListener('change', async () => {
+      const enabled = toggle.checked;
+      try {
+        const res = await Agri.api('/sim/autopilot', {
+          method: 'POST',
+          body: JSON.stringify({
+            greenhouse_id: Number(id),
+            zone_id: opsZoneId(),
+            plot_id: opsPlotId(),
+            enabled
+          })
+        });
+        if (msgEl) {
+          msgEl.textContent = enabled
+            ? `🤖 Đã BẬT Auto-Pilot hệ thống cho ${res.zone_id}/${res.plot_id}! Các Actuator đã ủy quyền tự chuyển sang chế độ Automatic & điều khiển theo Hysteresis.`
+            : 'Đã TẮT Auto-Pilot hệ thống (Actuator trở về chế độ Manual).';
+        }
+        if (!gh.is_simulator) await loadActuators();
+        else await loadVirtualDevices();
+        await refreshOpsAutoPilot();
+      } catch (err) {
+        if (msgEl) msgEl.textContent = `Lỗi bật/tắt Auto-Pilot: ${err.message}`;
+      }
+    });
+
+    adaptBtn?.addEventListener('click', async () => {
+      adaptBtn.disabled = true;
+      if (msgEl) msgEl.textContent = 'Đang gọi AI phân tích cây trồng & tối ưu bộ ngưỡng + quy tắc Hysteresis toàn hệ thống...';
+      try {
+        const res = await api('/thresholds/ai-adapt', {
+          method: 'POST',
+          body: JSON.stringify({ zone_id: opsZoneId(), plot_id: opsPlotId() })
+        });
+        const changed = (res.applied_thresholds || []).map(t => `${t.metric}: ${t.min}–${t.max}`).join(', ');
+        if (msgEl) msgEl.textContent = `✨ ${res.summary} (${changed}) — Đã đồng bộ sang Settings & Quy tắc Actuator!`;
+        if (!gh.is_simulator) await loadActuators();
+        await refreshOpsAutoPilot();
+      } catch (err) {
+        if (msgEl) msgEl.textContent = `Lỗi tối ưu ngưỡng AI: ${err.message}`;
+      } finally {
+        adaptBtn.disabled = false;
+      }
+    });
+
+    await refreshOpsAutoPilot();
+  }
+
+  async function refreshOpsAutoPilot() {
+    const toggle = document.getElementById('ops-autopilot-toggle');
+    const lbl = document.getElementById('ops-autopilot-text');
+    const thrSummary = document.getElementById('ops-threshold-summary');
+    const logBox = document.getElementById('ops-autopilot-logs');
+    if (!toggle || !opsZoneId() || !opsPlotId()) return;
+    try {
+      const qp = new URLSearchParams({ zone_id: opsZoneId(), plot_id: opsPlotId() }).toString();
+      const live = await Agri.api(`/greenhouses/${id}/sensors/live?${qp}`);
+      if (document.activeElement !== toggle) toggle.checked = Boolean(live.auto_pilot_enabled);
+      if (lbl) {
+        lbl.textContent = live.auto_pilot_enabled
+          ? `Auto-Pilot [${live.zone_id}/${live.plot_id}]: ĐANG BẬT`
+          : 'Auto-Pilot: TẮT (Manual)';
+      }
+      if (thrSummary) {
+        thrSummary.innerHTML = (live.sensors || [])
+          .filter(s => s.min_threshold != null || s.max_threshold != null)
+          .map(s => `<span class="ai-chip ${s.ai_updated_threshold ? 'ai-updated' : ''}" style="border:1px solid #cfe0bc;margin:2px 4px 2px 0;padding:3px 8px">${esc(s.display_name)}: <strong>${s.value ?? '—'}</strong> (Ngưỡng ${s.min_threshold ?? '—'}–${s.max_threshold ?? '—'} ${esc(s.unit)})</span>`)
+          .join('');
+      }
+      if (logBox) {
+        const logs = (live.control_logs || []).slice(0, 4);
+        logBox.innerHTML = logs.length
+          ? logs.map(l => `<div class="ai-log-item" style="margin-top:5px">${esc(l.message)}</div>`).join('')
+          : '';
+      }
+    } catch {
+      // ignore transient polling error
     }
   }
 
@@ -199,28 +338,66 @@ Agri.ready.then(async user => {
       document.getElementById('apply-alert-filter').onclick=loadAlerts;
       await loadAlerts();
     } else if(page==='devices'){
-      root.innerHTML=`<section class="card"><h3>Registered actuators</h3>
-        <p class="muted">Real devices must be authorized and confirm each command.</p>
-        <div id="actuator-list"></div></section><details class="card farmer-advanced"><summary>Register new hardware (advanced)</summary>
-        <form id="actuator-form" class="operation-actions"><label>Device <select id="paired-device"></select></label>
-        <label>Type <select id="actuator-kind"><option value="fan">Fan</option><option value="pump">Pump</option><option value="light">Light</option><option value="roof">Roof/window</option></select></label>
-        <label>Actuator key <input id="actuator-key" required pattern="[A-Za-z0-9_-]+" placeholder="fan01"/></label>
-        <label>Label <input id="actuator-label" required placeholder="Ventilation fan"/></label>
-        <button type="submit">Register (unauthorized)</button></form></details>
-        <section class="card"><h3>Command history</h3><div id="command-history"></div></section>`;
-      if(!gh.is_simulator){await loadActuators();
+      const autoPilotBanner = `
+        <section class="card ai-sim-hub" style="margin-bottom:16px">
+          <div class="ai-sim-top">
+            <div>
+              <div class="kicker">SYSTEM CLOSED-LOOP AUTO-PILOT &amp; AI THRESHOLD ADAPTATION</div>
+              <h3 style="margin:4px 0">🤖 Điều khiển Tự động Toàn hệ thống (Auto-Pilot &amp; Adapt Threshold)</h3>
+              <p class="muted" style="margin:0;font-size:13px">Tự động chuyển Actuator đã ủy quyền sang chế độ <strong>Automatic</strong>, đồng bộ quy tắc Hysteresis và gửi lệnh điều khiển thực tế theo ngưỡng AI.</p>
+            </div>
+            <label class="autopilot-switch">
+              <input type="checkbox" id="ops-autopilot-toggle">
+              <span id="ops-autopilot-text">Auto-Pilot: TẮT</span>
+            </label>
+          </div>
+          <div class="custom-sensor-bar" style="margin:10px 0;justify-content:space-between">
+            <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+              <strong>📍 Giám sát Zone/Plot:</strong>
+              <label>Zone <select id="ops-autopilot-zone"></select></label>
+              <label>Plot <select id="ops-autopilot-plot"></select></label>
+            </div>
+            <button type="button" class="ai-btn primary-sim" id="ops-ai-adapt-btn">✨ AI Tối ưu Ngưỡng &amp; Quy tắc Hysteresis</button>
+          </div>
+          <p id="ops-autopilot-msg" class="muted" style="margin:6px 0;font-weight:600;color:#2c5910"></p>
+          <div id="ops-threshold-summary" style="margin:6px 0"></div>
+          <div id="ops-autopilot-logs"></div>
+        </section>
+      `;
+      if(!gh.is_simulator){
+        root.innerHTML = autoPilotBanner + `<section class="card"><h3>Registered actuators</h3>
+          <p class="muted">Tích chọn <strong>Explicitly authorize this actuator</strong> để cho phép Auto-Pilot (hoặc bạn) gửi lệnh điều khiển thiết bị thật qua MQTT.</p>
+          <div id="actuator-list"></div></section><details class="card farmer-advanced"><summary>Register new hardware (advanced)</summary>
+          <form id="actuator-form" class="operation-actions"><label>Device <select id="paired-device"></select></label>
+          <label>Type <select id="actuator-kind"><option value="fan">Fan</option><option value="pump">Pump</option><option value="light">Light</option><option value="roof">Roof/window</option></select></label>
+          <label>Actuator key <input id="actuator-key" required pattern="[A-Za-z0-9_-]+" placeholder="fan01"/></label>
+          <label>Label <input id="actuator-label" required placeholder="Ventilation fan"/></label>
+          <button type="submit">Register (unauthorized)</button></form></details>
+          <section class="card"><h3>Command history</h3><div id="command-history"></div></section>`;
+        await loadActuators();
         document.getElementById('actuator-form').onsubmit=async event=>{event.preventDefault();try{
           await api('/actuators',{method:'POST',body:JSON.stringify({device_id:Number(document.getElementById('paired-device').value),
           actuator_key:document.getElementById('actuator-key').value,label:document.getElementById('actuator-label').value,
           kind:document.getElementById('actuator-kind').value})});statusMessage('Registered as unauthorized until explicitly approved.');await loadActuators();
         }catch(e){statusMessage(e.message);}};
-      } else await loadVirtualDevices();
+      } else {
+        root.innerHTML = autoPilotBanner + '<div id="virtual-devices-host"></div>';
+        await loadVirtualDevices();
+      }
+      await setupOpsAutoPilotBar();
     }
   }catch(e){statusMessage(e.message);}
 
   const ticker=setInterval(async()=>{
     if(document.hidden || !active)return;
-    try{if(page==='alerts')await loadAlerts();if(page==='devices'&&!gh.is_simulator)await refreshDeviceStates();}
+    try{
+      if(page==='alerts')await loadAlerts();
+      if(page==='devices'){
+        if(!gh.is_simulator)await refreshDeviceStates();
+        else await refreshVirtualStates();
+        await refreshOpsAutoPilot();
+      }
+    }
     catch(e){statusMessage(e.message);}
   },3000);
   addEventListener('pagehide',()=>{active=false;clearInterval(ticker);},{once:true});

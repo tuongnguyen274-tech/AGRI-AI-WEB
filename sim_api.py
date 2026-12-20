@@ -9,6 +9,7 @@ from auto_control_service import (
     ACTUATOR_VI_NAMES,
     evaluate_hysteresis_control,
     run_autopilot_tick,
+    sync_system_autopilot_mode,
 )
 from database import (
     Greenhouse,
@@ -23,6 +24,7 @@ from default_thresholds import add_missing_default_profiles
 from gateway import MonitoringProfile
 from growth_tracker import GrowthCheckin, PlantingBatch
 from llm_services import (
+    adapt_thresholds_for_crop_with_llm,
     apply_llm_thresholds,
     discover_sensor_with_llm,
     evaluate_sim_day_with_llm,
@@ -84,6 +86,12 @@ class FaultInjectRequest(BaseModel):
     plot_id: str = ''
     fault: str = Field(default='heatwave', max_length=40)
     custom_values: dict[str, float] | None = None
+
+
+class AiAdaptThresholdsRequest(BaseModel):
+    zone_id: str = ''
+    plot_id: str = ''
+    stage: str = ''
 
 
 class DynamicDiscoverRequest(BaseModel):
@@ -444,6 +452,10 @@ def make_sim_router(get_user):
         z_id, p_id, _ = resolve_zone_plot(db, gh, body.zone_id, body.plot_id)
         state = get_or_create_sim_state(db, gh.id, z_id, p_id)
         state.auto_pilot_enabled = bool(body.enabled)
+        db.flush()
+        synced_actuators = sync_system_autopilot_mode(
+            db, gh, state.auto_pilot_enabled, z_id, p_id
+        )
         events = []
         if state.auto_pilot_enabled:
             events = evaluate_hysteresis_control(db, gh, None, z_id, p_id)
@@ -453,6 +465,56 @@ def make_sim_router(get_user):
             'zone_id': z_id,
             'plot_id': p_id,
             'auto_pilot_enabled': state.auto_pilot_enabled,
+            'synced_actuators': synced_actuators,
+            'events': events,
+        }
+
+    @router.post('/api/greenhouses/{greenhouse_id}/thresholds/ai-adapt')
+    def ai_adapt_system_thresholds(
+        greenhouse_id: int,
+        body: AiAdaptThresholdsRequest | None = None,
+        _client: str = Header(default='web', alias='x-agri-client'),
+        user=Depends(get_user),
+        db: Session = Depends(db_session),
+    ):
+        gh = _owned_greenhouse(greenhouse_id, user, db)
+        req_z = body.zone_id if body else ''
+        req_p = body.plot_id if body else ''
+        z_id, p_id, plot_crop = resolve_zone_plot(db, gh, req_z, req_p)
+        state = get_or_create_sim_state(db, gh.id, z_id, p_id)
+        stage = (body.stage.strip() if (body and body.stage.strip()) else state.stage) or 'vegetative'
+        rt = get_or_init_env(db, gh, z_id, p_id)
+
+        updates, summary, used_fallback = adapt_thresholds_for_crop_with_llm(
+            crop=plot_crop or gh.crop or 'lettuce',
+            stage=stage,
+            current_readings=dict(rt.values),
+        )
+        # Apply system-wide (MonitoringProfile + AutomationRules) AND to selected plot if specified
+        target_z = z_id if (req_z and req_p) else ''
+        target_p = p_id if (req_z and req_p) else ''
+        applied = apply_llm_thresholds(
+            db,
+            gh,
+            updates,
+            source='llm',
+            zone_id=target_z,
+            plot_id=target_p,
+            sync_system_wide=True,
+        )
+        events = []
+        if state.auto_pilot_enabled:
+            events = evaluate_hysteresis_control(db, gh, None, z_id, p_id)
+            db.commit()
+        return {
+            'greenhouse_id': gh.id,
+            'zone_id': z_id,
+            'plot_id': p_id,
+            'crop': plot_crop or gh.crop or 'lettuce',
+            'stage': stage,
+            'summary': summary,
+            'applied_thresholds': applied,
+            'used_fallback': used_fallback,
             'events': events,
         }
 
@@ -531,6 +593,9 @@ def make_sim_router(get_user):
             acts = ensure_plot_actuators(db, gh.id, z_id, p_id)
             for kind, act in acts.items():
                 act.state = 'CLOSE' if kind == 'roof' else 'OFF'
+            v_acts = ensure_virtual_actuators(db, gh.id)
+            for kind, v_act in v_acts.items():
+                v_act.state = 'CLOSE' if kind == 'roof' else 'OFF'
         reset_env_runtime(greenhouse_id, z_id, p_id)
         db.commit()
         return {'status': 'reset', 'greenhouse_id': greenhouse_id, 'zone_id': z_id, 'plot_id': p_id}

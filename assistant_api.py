@@ -38,7 +38,7 @@ from sim_models import (
     effective_profile,
     load_plot_overrides,
 )
-from auto_control_service import evaluate_hysteresis_control
+from auto_control_service import evaluate_hysteresis_control, sync_system_autopilot_mode
 
 VIRTUAL_ACTIONS = {
     'fan': ('ON', 'OFF'),
@@ -699,7 +699,11 @@ def make_assistant_router(get_user):
                     else:
                         st.auto_pilot_enabled = desired_pilot
                     if desired_pilot:
+                        sync_system_autopilot_mode(db, gh, True, az, ap)
                         evaluate_hysteresis_control(db, gh, None, az, ap)
+                    else:
+                        db.flush()
+                        sync_system_autopilot_mode(db, gh, False, az, ap)
                     db.commit()
 
         except HTTPException:

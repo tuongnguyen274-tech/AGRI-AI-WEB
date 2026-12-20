@@ -9,10 +9,12 @@ from sqlalchemy.orm import Session
 from database import Greenhouse, SessionLocal
 from default_thresholds import add_missing_default_profiles
 from gateway import MonitoringProfile
-from operations import Actuator, Alert
-from operations_service import enqueue_command
+from llm_services import sync_actuator_hysteresis_rules
+from operations import Actuator, Alert, AutomationRule, DeviceCommand
+from operations_service import WAITING_FOR_DEVICE, enqueue_command
 from sim_env_service import (
     ensure_plot_actuators,
+    ensure_virtual_actuators,
     get_or_init_env,
     resolve_zone_plot,
     step_environment_physics,
@@ -24,7 +26,7 @@ from sim_models import (
     effective_profile,
     load_plot_overrides,
 )
-from virtual_devices import DEVICES as VIRTUAL_LABELS, VirtualAction
+from virtual_devices import DEVICES as VIRTUAL_LABELS, VirtualAction, VirtualActuator
 
 
 ACTUATOR_VI_NAMES = {
@@ -69,6 +71,126 @@ def _collect_thresholds(
     return bounds
 
 
+def sync_system_autopilot_mode(
+    db: Session,
+    gh: Greenhouse,
+    enabled: bool,
+    zone_id: str = '',
+    plot_id: str = '',
+) -> list[dict]:
+    """Synchronize Auto-Pilot state with system-wide Real Actuators & AutomationRules (Operations page)."""
+    if gh.is_simulator:
+        ensure_virtual_actuators(db, gh.id)
+        return []
+
+    bounds = _collect_thresholds(db, gh, zone_id, plot_id)
+    for m_key, (b_min, b_max) in bounds.items():
+        if b_min is not None and b_max is not None and b_max > b_min:
+            sync_actuator_hysteresis_rules(
+                db, gh.id, m_key, float(b_min), float(b_max), enable_if_auto=enabled
+            )
+
+    acts = db.scalars(select(Actuator).where(Actuator.greenhouse_id == gh.id)).all()
+    synced_acts = []
+    if enabled:
+        for a in acts:
+            if a.authorized:
+                a.mode = 'auto'
+                rule = db.scalar(select(AutomationRule).where(AutomationRule.actuator_id == a.id))
+                if rule is not None:
+                    rule.enabled = True
+            synced_acts.append({'id': a.id, 'key': a.actuator_key, 'authorized': a.authorized, 'mode': a.mode})
+    else:
+        any_other_active = db.scalar(
+            select(SimulationState.id).where(
+                SimulationState.greenhouse_id == gh.id,
+                SimulationState.auto_pilot_enabled.is_(True),
+            )
+        )
+        if not any_other_active:
+            for a in acts:
+                rule = db.scalar(select(AutomationRule).where(AutomationRule.actuator_id == a.id))
+                if rule is not None:
+                    rule.enabled = False
+                if a.mode == 'auto':
+                    a.mode = 'manual'
+                synced_acts.append({'id': a.id, 'key': a.actuator_key, 'authorized': a.authorized, 'mode': a.mode})
+    return synced_acts
+
+
+def _dispatch_system_actuators(
+    db: Session,
+    gh: Greenhouse,
+    kind: str,
+    desired: str,
+) -> tuple[bool, str]:
+    """Drive system-wide VirtualActuator (Simulator) or real MQTT Actuator (Real Greenhouse)."""
+    now = datetime.now(timezone.utc)
+    if gh.is_simulator:
+        v_acts = ensure_virtual_actuators(db, gh.id)
+        v_act = v_acts.get(kind)
+        if v_act is not None and v_act.state != desired:
+            v_act.state = desired
+            v_act.updated_at = now
+            return True, f' [Đã bật/tắt thiết bị hệ thống: {kind} → {desired}]'
+        return False, ''
+
+    real_acts = db.scalars(
+        select(Actuator).where(
+            Actuator.greenhouse_id == gh.id,
+            Actuator.kind == kind,
+        )
+    ).all()
+    if not real_acts:
+        return False, ' [Chưa đăng ký Actuator phần cứng trong Operations → Device Control]'
+
+    notes = []
+    dispatched = False
+    for real_act in real_acts:
+        hw_action = (
+            ('OPEN' if desired == 'ON' else 'CLOSE')
+            if real_act.kind == 'roof' and desired in ('ON', 'OFF')
+            else desired
+        )
+        if not real_act.authorized:
+            notes.append(f'{real_act.actuator_key} chưa tích Authorized')
+            continue
+        if real_act.mode != 'auto':
+            real_act.mode = 'auto'
+        # Skip if device already reported target state or a command is already in-flight
+        if real_act.reported_state == hw_action:
+            continue
+        pending = db.scalar(
+            select(DeviceCommand.id).where(
+                DeviceCommand.actuator_id == real_act.id,
+                DeviceCommand.status.in_(WAITING_FOR_DEVICE),
+            )
+        )
+        if pending:
+            continue
+        if real_act.requested_state == hw_action and real_act.reported_state is None:
+            # Avoid spamming identical commands every 3s if device hasn't reported yet
+            recent_cmd = db.scalar(
+                select(DeviceCommand.id).where(
+                    DeviceCommand.actuator_id == real_act.id,
+                    DeviceCommand.action == hw_action,
+                    DeviceCommand.created_at >= datetime.fromtimestamp(now.timestamp() - 30, tz=timezone.utc),
+                )
+            )
+            if recent_cmd:
+                continue
+        try:
+            enqueue_command(db, real_act, hw_action, source='AUTO')
+            dispatched = True
+            notes.append(f'Đã xếp hàng lệnh MQTT {hw_action} → {real_act.actuator_key}')
+        except Exception as exc:
+            detail = getattr(exc, 'detail', str(exc))
+            notes.append(f'{real_act.actuator_key}: {detail}')
+
+    note_str = f" [{' · '.join(notes)}]" if notes else ''
+    return dispatched, note_str
+
+
 def _set_actuator(
     db: Session,
     gh: Greenhouse,
@@ -81,31 +203,17 @@ def _set_actuator(
     threshold_ref: float,
     reason_vi: str,
 ) -> dict | None:
-    if act.state == desired:
+    state_changed = act.state != desired
+    hw_dispatched, hw_note = _dispatch_system_actuators(db, gh, act.kind, desired)
+
+    if not state_changed and not hw_dispatched:
         return None
 
     now = datetime.now(timezone.utc)
-    act.state = desired
-    act.updated_at = now
-    db.add(VirtualAction(greenhouse_id=gh.id, kind=act.kind, action=desired, recorded_at=now))
-
-    hw_note = ''
-    if not gh.is_simulator:
-        # Attempt to dispatch real MQTT command if an authorized AUTO hardware actuator exists
-        real_act = db.scalar(
-            select(Actuator).where(
-                Actuator.greenhouse_id == gh.id,
-                Actuator.kind == act.kind,
-            )
-        )
-        if real_act is not None:
-            hw_action = ('OPEN' if desired == 'ON' else 'CLOSE') if real_act.kind == 'roof' and desired in ('ON', 'OFF') else desired
-            try:
-                enqueue_command(db, real_act, hw_action, source='AUTO')
-                hw_note = f' [Đã gửi lệnh MQTT → {real_act.actuator_key}]'
-            except Exception as exc:
-                detail = getattr(exc, 'detail', str(exc))
-                hw_note = f' [Lưu ý phần cứng {real_act.actuator_key}: {detail}]'
+    if state_changed:
+        act.state = desired
+        act.updated_at = now
+        db.add(VirtualAction(greenhouse_id=gh.id, kind=act.kind, action=desired, recorded_at=now))
 
     loc_tag = f' [{zone_id}/{plot_id}]' if (zone_id and plot_id) else ''
     msg = f'Auto-Control{loc_tag}: {reason_vi}{hw_note}'[:500]

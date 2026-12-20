@@ -273,6 +273,26 @@ Agri.ready.then(async function startGatewayControls(user) {
 
     // Threshold source cannot be changed from this page.
     get('threshold-save').addEventListener('click', saveThresholds);
+    const adaptBtn = get('threshold-ai-adapt');
+    if (adaptBtn) {
+      adaptBtn.addEventListener('click', async () => {
+        adaptBtn.disabled = true;
+        message.textContent = 'Đang gọi AI tối ưu bộ ngưỡng theo loại cây trồng và giai đoạn hiện tại...';
+        try {
+          const res = await Agri.api(apiPath('/thresholds/ai-adapt'), {
+            method: 'POST',
+            body: JSON.stringify({})
+          });
+          await loadThresholds();
+          const summaryList = (res.applied_thresholds || []).map(t => `${t.metric}: ${t.min}–${t.max}`).join(', ');
+          message.textContent = `✨ ${res.summary} (${summaryList})`;
+        } catch (error) {
+          message.textContent = `Lỗi AI tối ưu ngưỡng: ${error.message}`;
+        } finally {
+          adaptBtn.disabled = false;
+        }
+      });
+    }
     await loadThresholds();
   }
 

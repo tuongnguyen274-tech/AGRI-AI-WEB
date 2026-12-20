@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from database import Greenhouse
 from gateway import MonitoringProfile
-from operations import Alert
+from operations import Actuator, Alert, AutomationRule
 from sim_models import PlotThresholdOverride, SensorRegistry
 
 _client_cache: dict[str, Any] = {}
@@ -141,6 +141,70 @@ def clamp_threshold_bounds(metric: str, min_val: float, max_val: float) -> tuple
     return round(min_val, 2), round(max_val, 2)
 
 
+def sync_actuator_hysteresis_rules(
+    db: Session,
+    gh_id: int,
+    metric: str,
+    safe_min: float,
+    safe_max: float,
+    enable_if_auto: bool = True,
+) -> int:
+    """Sync `AutomationRule` (operations.py) on registered real Actuators to match updated thresholds."""
+    span = max(0.5, safe_max - safe_min)
+    # Map metric -> (target actuator kinds, on_above, trigger, recovery)
+    rule_specs: list[tuple[tuple[str, ...], bool, float, float]] = []
+    if metric == 'air_temperature':
+        deadband = round(max(1.5, 0.25 * span), 2)
+        rule_specs.append((('fan', 'roof'), True, safe_max, round(safe_max - deadband, 2)))
+    elif metric == 'soil_moisture':
+        deadband = round(max(4.0, 0.30 * span), 2)
+        rule_specs.append((('pump',), False, safe_min, round(safe_min + deadband, 2)))
+    elif metric in ('light_lux', 'bh1750_lx'):
+        deadband = round(max(1500.0, 0.25 * span), 0)
+        rule_specs.append((('light',), False, safe_min, round(safe_min + deadband, 0)))
+    elif metric == 'air_humidity':
+        deadband = round(max(3.0, 0.25 * span), 2)
+        rule_specs.append((('fan',), True, safe_max, round(safe_max - deadband, 2)))
+
+    if not rule_specs:
+        return 0
+
+    synced = 0
+    for kinds, on_above, trig, recov in rule_specs:
+        acts = db.scalars(
+            select(Actuator).where(
+                Actuator.greenhouse_id == gh_id,
+                Actuator.kind.in_(kinds),
+            )
+        ).all()
+        for act in acts:
+            rule = db.scalar(
+                select(AutomationRule).where(AutomationRule.actuator_id == act.id)
+            )
+            if rule is None:
+                rule = AutomationRule(
+                    greenhouse_id=gh_id,
+                    actuator_id=act.id,
+                    metric=metric,
+                    on_above=on_above,
+                    trigger_value=trig,
+                    recovery_value=recov,
+                    enabled=bool(enable_if_auto and act.mode == 'auto' and act.authorized),
+                    min_interval_seconds=15,
+                )
+                db.add(rule)
+                synced += 1
+            elif rule.metric == metric or metric in ('air_temperature', 'soil_moisture', 'light_lux'):
+                rule.metric = metric
+                rule.on_above = on_above
+                rule.trigger_value = trig
+                rule.recovery_value = recov
+                if enable_if_auto and act.mode == 'auto' and act.authorized:
+                    rule.enabled = True
+                synced += 1
+    return synced
+
+
 def apply_llm_thresholds(
     db: Session,
     gh: Greenhouse,
@@ -148,8 +212,9 @@ def apply_llm_thresholds(
     source: str = 'llm',
     zone_id: str = '',
     plot_id: str = '',
+    sync_system_wide: bool = True,
 ) -> list[dict]:
-    """Validate threshold updates via Hard Safety Bounds, persist per-plot (or greenhouse-wide), and log to alerts_v11."""
+    """Validate threshold updates via Hard Safety Bounds and persist system-wide (MonitoringProfile + AutomationRule + PlotOverride)."""
     if not updates:
         return []
 
@@ -177,6 +242,38 @@ def apply_llm_thresholds(
 
         reason_txt = item.reason.strip() or 'AI tự động tối ưu theo giai đoạn sinh trưởng'
 
+        # 1. Always update greenhouse-wide MonitoringProfile when sync_system_wide=True
+        #    so Settings -> Thresholds, alert_service.py, Overview, and Charts update immediately!
+        if sync_system_wide or not is_plot_scoped:
+            profile = db.scalar(
+                select(MonitoringProfile).where(
+                    MonitoringProfile.greenhouse_id == gh.id,
+                    MonitoringProfile.mode == mode,
+                    MonitoringProfile.metric == item.metric,
+                )
+            )
+            if profile is None:
+                profile = MonitoringProfile(
+                    greenhouse_id=gh.id,
+                    mode=mode,
+                    metric=item.metric,
+                    warning_min=safe_min,
+                    warning_max=safe_max,
+                    critical_min=crit_min,
+                    critical_max=crit_max,
+                )
+                db.add(profile)
+            else:
+                profile.warning_min = safe_min
+                profile.warning_max = safe_max
+                profile.critical_min = crit_min
+                profile.critical_max = crit_max
+
+            # Also sync real Actuator AutomationRules (Hysteresis trigger & recovery) in Operations!
+            if not gh.is_simulator:
+                sync_actuator_hysteresis_rules(db, gh.id, item.metric, safe_min, safe_max)
+
+        # 2. Also persist per-(zone, plot) override when a specific plot was targeted
         if is_plot_scoped:
             ovr = db.scalar(
                 select(PlotThresholdOverride).where(
@@ -220,30 +317,6 @@ def apply_llm_thresholds(
                 reg.min_threshold = safe_min
                 reg.max_threshold = safe_max
         else:
-            profile = db.scalar(
-                select(MonitoringProfile).where(
-                    MonitoringProfile.greenhouse_id == gh.id,
-                    MonitoringProfile.mode == mode,
-                    MonitoringProfile.metric == item.metric,
-                )
-            )
-            if profile is None:
-                profile = MonitoringProfile(
-                    greenhouse_id=gh.id,
-                    mode=mode,
-                    metric=item.metric,
-                    warning_min=safe_min,
-                    warning_max=safe_max,
-                    critical_min=crit_min,
-                    critical_max=crit_max,
-                )
-                db.add(profile)
-            else:
-                profile.warning_min = safe_min
-                profile.warning_max = safe_max
-                profile.critical_min = crit_min
-                profile.critical_max = crit_max
-
             for reg in db.scalars(
                 select(SensorRegistry).where(
                     SensorRegistry.greenhouse_id == gh.id,
@@ -278,6 +351,8 @@ def apply_llm_thresholds(
             'metric': item.metric,
             'min': safe_min,
             'max': safe_max,
+            'critical_min': crit_min,
+            'critical_max': crit_max,
             'zone_id': z_clean,
             'plot_id': p_clean,
             'reason': reason_txt,
@@ -286,6 +361,55 @@ def apply_llm_thresholds(
     if applied:
         db.commit()
     return applied
+
+
+class ThresholdAdaptOutput(BaseModel):
+    crop_summary: str
+    updates: list[ThresholdUpdate] = Field(default_factory=list)
+
+
+def adapt_thresholds_for_crop_with_llm(
+    crop: str,
+    stage: str = 'vegetative',
+    current_readings: dict[str, float] | None = None,
+) -> tuple[list[ThresholdUpdate], str, bool]:
+    """Generate optimal system-wide sensor thresholds for a crop & growth stage via Gemini (with agronomy fallback)."""
+    sys_prompt = (
+        'Bạn là chuyên gia nông học nhà kính thông minh. Hãy đề xuất bộ ngưỡng an toàn (min/max) '
+        'cho các cảm biến chính (`air_temperature`, `air_humidity`, `soil_moisture`, `ph`, `ec`, `light_lux`) '
+        'phù hợp nhất với loại cây trồng và giai đoạn sinh trưởng hiện tại. Trả về JSON chuẩn theo schema.'
+    )
+    user_prompt = (
+        f'Loại cây trồng: {crop or "Xà lách (lettuce)"}\n'
+        f'Giai đoạn hiện tại: {stage}\n'
+        f'Số đo môi trường hiện tại: {json.dumps(current_readings or {}, ensure_ascii=False)}'
+    )
+    try:
+        out = _call_gemini_json(user_prompt, ThresholdAdaptOutput, sys_prompt, temperature=0.2)
+        assert isinstance(out, ThresholdAdaptOutput)
+        if out.updates:
+            return out.updates, out.crop_summary, False
+    except Exception:
+        pass
+
+    # Deterministic agronomy fallback by crop family & stage
+    c_low = (crop or 'lettuce').lower()
+    if any(k in c_low for k in ('tomato', 'cà chua', 'pepper', 'ớt', 'cucumber', 'dưa')):
+        fallback_list = [
+            ThresholdUpdate(metric='air_temperature', min=21.0, max=29.0, reason=f'Tối ưu cho {crop} ({stage})'),
+            ThresholdUpdate(metric='air_humidity', min=55.0, max=78.0, reason=f'Độ ẩm chuẩn hạn chế nấm trên {crop}'),
+            ThresholdUpdate(metric='soil_moisture', min=50.0, max=75.0, reason=f'Độ ẩm giá thể/đất cho {crop}'),
+            ThresholdUpdate(metric='ph', min=5.8, max=6.8, reason=f'pH tối ưu hấp thu dinh dưỡng cho {crop}'),
+            ThresholdUpdate(metric='ec', min=1.5, max=2.8, reason=f'EC dinh dưỡng phù hợp cho {crop}'),
+        ]
+    else:
+        base = STAGE_DEFAULT_THRESHOLDS.get(stage) or STAGE_DEFAULT_THRESHOLDS['vegetative']
+        fallback_list = [ThresholdUpdate(**t) for t in base] + [
+            ThresholdUpdate(metric='ph', min=5.8, max=6.5, reason=f'pH chuẩn cho {crop or "xà lách"}'),
+            ThresholdUpdate(metric='ec', min=1.2, max=2.0, reason=f'EC chuẩn cho {crop or "xà lách"}'),
+        ]
+    summary = f'Đã tối ưu bộ ngưỡng chuẩn nông học cho cây {crop or "xà lách"} (giai đoạn {stage}).'
+    return fallback_list, summary, True
 
 
 def _deterministic_sim_fallback(

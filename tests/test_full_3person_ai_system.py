@@ -35,9 +35,11 @@ from database import Base, Greenhouse, IoTDevice, Plot, PlotMeasurement, User, Z
 from gateway_api import make_gateway_router
 from health_api import make_health_router
 from llm_services import ThresholdUpdate, apply_llm_thresholds
+from operations_api import make_operations_router
 from page_routes import router as page_router
 from sim_api import _registry_cache, make_sim_router, register_or_discover_sensor
 from sim_env_service import reset_env_runtime
+from virtual_devices import make_virtual_router
 
 
 class FullThreePersonSystemTest(unittest.TestCase):
@@ -90,6 +92,8 @@ class FullThreePersonSystemTest(unittest.TestCase):
         app.include_router(make_analytics_router(override_user))
         app.include_router(make_health_router(override_user))
         app.include_router(make_gateway_router(override_user))
+        app.include_router(make_operations_router(override_user))
+        app.include_router(make_virtual_router(override_user))
         app.include_router(page_router)
         self.client = TestClient(app)
 
@@ -398,6 +402,101 @@ class FullThreePersonSystemTest(unittest.TestCase):
             json={'greenhouse_id': real_id, 'zone_id': 'zone-A', 'plot_id': 'plot-01', 'fault': 'heatwave'},
         )
         self.assertEqual(fault_res.status_code, 403)
+
+    def test_system_wide_autopilot_drives_operations_actuators_and_settings_thresholds(self):
+        # A. On Simulator Greenhouse: Auto-Pilot + Heatwave must flip VirtualActuator in Operations -> Device Control!
+        self.client.post('/api/sim/autopilot', json={'greenhouse_id': self.gh_id, 'enabled': True})
+        self.client.post('/api/sim/inject-fault', json={'greenhouse_id': self.gh_id, 'fault': 'heatwave'})
+        v_devs = self.client.get(f'/api/greenhouses/{self.gh_id}/virtual-devices').json()['devices']
+        v_fan = next(d['state'] for d in v_devs if d['kind'] == 'fan')
+        self.assertEqual(v_fan, 'ON', 'System VirtualActuator on Operations page must turn ON under Auto-Pilot')
+
+        # B. On Real Greenhouse: AI Adapt Thresholds updates Settings (/thresholds) + Operations AutomationRule,
+        #    and Auto-Pilot switches authorized Actuator to AUTO mode & queues real MQTT DeviceCommand!
+        now = datetime.now(timezone.utc)
+        with self.SessionLocal() as db:
+            real_gh = Greenhouse(
+                owner_id=self.user_id,
+                name='System Control House',
+                crop='lettuce',
+                location='Dalat',
+                is_simulator=False,
+            )
+            db.add(real_gh)
+            db.flush()
+            dev = IoTDevice(
+                greenhouse_id=real_gh.id,
+                hardware_id='ESP32-REAL-999',
+                token_hash='k' * 64,
+                last_seen_at=now,
+            )
+            db.add(dev)
+            z = Zone(greenhouse_id=real_gh.id, external_id='zone-1', name='Zone 1')
+            db.add(z)
+            db.flush()
+            p = Plot(zone_id=z.id, external_id='01', name='Plot 01')
+            db.add(p)
+            db.flush()
+            db.add(
+                PlotMeasurement(
+                    device_id=dev.id,
+                    plot_id=p.id,
+                    metric='air_temperature',
+                    value=32.0,
+                    unit='C',
+                    recorded_at=now,
+                    provenance='REAL',
+                    quality='OK',
+                    message_id='hot-1',
+                    received_at=now,
+                )
+            )
+            db.commit()
+            real_id = real_gh.id
+            dev_id = dev.id
+
+        # Register & authorize physical fan01 in Operations -> Device Control (starts in manual mode)
+        act_res = self.client.post(
+            f'/api/greenhouses/{real_id}/actuators',
+            json={'device_id': dev_id, 'actuator_key': 'fan01', 'label': 'Main Fan', 'kind': 'fan'},
+        )
+        self.assertEqual(act_res.status_code, 201)
+        act_id = act_res.json()['id']
+        self.client.patch(
+            f'/api/greenhouses/{real_id}/actuators/{act_id}',
+            json={'authorized': True},
+        )
+
+        # 1. Run system-wide AI Adapt Thresholds -> Settings (/thresholds) & AutomationRule update immediately!
+        with patch.dict(os.environ, {'GEMINI_API_KEY': ''}):
+            adapt_res = self.client.post(
+                f'/api/greenhouses/{real_id}/thresholds/ai-adapt',
+                json={},
+            )
+        self.assertEqual(adapt_res.status_code, 200)
+        settings_thrs = self.client.get(f'/api/greenhouses/{real_id}/thresholds?mode=real').json()['metrics']
+        self.assertLessEqual(settings_thrs['air_temperature']['warning_max'], 26.0)
+
+        # 2. Turn ON system Auto-Pilot -> fan01 switches to mode='auto', rule enabled, and MQTT ON command queued!
+        pilot_on = self.client.post(
+            '/api/sim/autopilot',
+            json={'greenhouse_id': real_id, 'zone_id': 'zone-1', 'plot_id': '01', 'enabled': True},
+        )
+        self.assertEqual(pilot_on.status_code, 200)
+
+        ops_data = self.client.get(f'/api/greenhouses/{real_id}/actuators').json()
+        self.assertEqual(ops_data['actuators'][0]['mode'], 'auto')
+        self.assertTrue(ops_data['rules'][0]['enabled'])
+        self.assertTrue(any(c['action'] == 'ON' and c['source'] == 'AUTO' for c in ops_data['commands']))
+
+        # 3. Turn OFF Auto-Pilot -> fan01 returns to manual mode & rule disabled
+        self.client.post(
+            '/api/sim/autopilot',
+            json={'greenhouse_id': real_id, 'zone_id': 'zone-1', 'plot_id': '01', 'enabled': False},
+        )
+        ops_after = self.client.get(f'/api/greenhouses/{real_id}/actuators').json()
+        self.assertEqual(ops_after['actuators'][0]['mode'], 'manual')
+        self.assertFalse(ops_after['rules'][0]['enabled'])
 
 
 if __name__ == '__main__':
