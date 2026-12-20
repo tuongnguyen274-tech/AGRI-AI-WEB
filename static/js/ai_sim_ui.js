@@ -31,9 +31,9 @@ Agri.ready.then(async function startAiSimHub(user) {
   };
 
   const STAGE_LABELS = {
-    seedling: '🌱 Seedling (Cây con)',
-    vegetative: '🌿 Vegetative (Phát triển thân lá)',
-    harvest: '🥬 Harvest (Thu hoạch)'
+    seedling: '🌱 Seedling',
+    vegetative: '🌿 Vegetative',
+    harvest: '🥬 Harvest'
   };
 
   const ACTUATOR_ICONS = {
@@ -130,7 +130,7 @@ Agri.ready.then(async function startAiSimHub(user) {
     if (!plots.length) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = 'Chưa có Plot';
+      opt.textContent = 'No plots';
       plotSelect.append(opt);
       hasValidPlot = false;
       setControlsEnabled(false);
@@ -154,8 +154,8 @@ Agri.ready.then(async function startAiSimHub(user) {
     if (!plotBadge) return;
     if (!hasValidPlot) {
       plotBadge.textContent = isSimulator
-        ? 'Chưa có Zone/Plot mẫu'
-        : '⏳ Đang chờ Node phần cứng gửi Zone/Plot';
+        ? 'No sample plots'
+        : '⏳ Waiting for hardware node';
       return;
     }
     const zName = zoneSelect.selectedOptions[0]?.textContent || currentZoneId();
@@ -177,7 +177,7 @@ Agri.ready.then(async function startAiSimHub(user) {
       layoutZones = [
         {
           id: 'zone-1',
-          name: 'Zone 1 (Node mặc định)',
+          name: 'Zone 1',
           plots: [{ id: '01', name: 'Plot 01' }]
         }
       ];
@@ -187,10 +187,10 @@ Agri.ready.then(async function startAiSimHub(user) {
     if (!layoutZones.length) {
       const opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = 'Hãy tạo sample plots ở Overview';
+      opt.textContent = 'No sample plots';
       zoneSelect.append(opt);
       populatePlotsForZone();
-      setStatus('Nhà kính Simulator chưa có sơ đồ mẫu. Hãy về trang Overview bấm "Reset sample plots".');
+      setStatus('No sample layout found. Click "Reset sample plots" on Overview.');
       return;
     }
 
@@ -249,8 +249,8 @@ Agri.ready.then(async function startAiSimHub(user) {
     }
 
     const thrText = (minT != null && maxT != null)
-      ? `Ngưỡng an toàn: ${minT} – ${maxT}${unit}`
-      : (minT != null ? `Tối thiểu: ${minT}${unit}` : (maxT != null ? `Tối đa: ${maxT}${unit}` : 'Ngưỡng: Tự do / Chưa đặt'));
+      ? `Range: ${minT} – ${maxT}${unit}`
+      : (minT != null ? `Min: ${minT}${unit}` : (maxT != null ? `Max: ${maxT}${unit}` : 'Range: Unset'));
 
     const classes = [
       'dyn-sensor-card',
@@ -295,7 +295,7 @@ Agri.ready.then(async function startAiSimHub(user) {
     const target = get('ai-growth-chart');
     if (!target) return;
     if (!runs || !runs.length) {
-      target.innerHTML = `<p class="muted" style="margin:18px 0">Plot <strong>${escape(currentZoneId())}/${escape(currentPlotId())}</strong> chưa có ngày mô phỏng nào. Bấm <strong>"⏭ Next Day"</strong> hoặc <strong>"▶ Tự chạy"</strong> để mô phỏng tăng trưởng dựa trên dữ liệu của Plot này.</p>`;
+      target.innerHTML = `<p class="muted" style="margin:18px 0">No simulation runs yet for <strong>${escape(currentZoneId())}/${escape(currentPlotId())}</strong>.</p>`;
       return;
     }
 
@@ -323,7 +323,7 @@ Agri.ready.then(async function startAiSimHub(user) {
     `).join('');
 
     target.innerHTML = `
-      <svg role="img" aria-label="Biểu đồ tăng trưởng chiều cao và sức khỏe cây" viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;background:#fff;border-radius:10px;border:1px solid #e4edd9">
+      <svg role="img" aria-label="Plant height and health growth curve" viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;background:#fff;border-radius:10px;border:1px solid #e4edd9">
         <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="#c9d9b8"/>
         <line x1="${padL}" y1="${padT}" x2="${w - padR}" y2="${padT}" stroke="#eef4e8" stroke-dasharray="4 4"/>
         <polyline points="${heightPts}" fill="none" stroke="#4c9417" stroke-width="3"/>
@@ -333,12 +333,12 @@ Agri.ready.then(async function startAiSimHub(user) {
         <text x="6" y="${padT + plotH}" font-size="11" fill="#3f8512">0cm</text>
         <text x="${w - 32}" y="${padT + 8}" font-size="11" fill="#2576c4">100♥</text>
         <text x="${w - 28}" y="${padT + plotH}" font-size="11" fill="#2576c4">0♥</text>
-        <text x="${padL}" y="${h - 8}" font-size="11" fill="#4f663c">Ngày ${runs[0].sim_day}</text>
-        <text x="${w - padR - 46}" y="${h - 8}" font-size="11" fill="#4f663c">Ngày ${runs[n - 1].sim_day}</text>
+        <text x="${padL}" y="${h - 8}" font-size="11" fill="#4f663c">Day ${runs[0].sim_day}</text>
+        <text x="${w - padR - 46}" y="${h - 8}" font-size="11" fill="#4f663c">Day ${runs[n - 1].sim_day}</text>
       </svg>
       <div style="display:flex;gap:16px;font-size:12px;margin-top:6px;color:#486035">
-        <span><strong style="color:#4c9417">━●━</strong> Chiều cao (cm)</span>
-        <span><strong style="color:#2576c4">┅●┅</strong> Điểm sức khỏe (/100)</span>
+        <span><strong style="color:#4c9417">━●━</strong> Height (cm)</span>
+        <span><strong style="color:#2576c4">┅●┅</strong> Health (/100)</span>
       </div>
     `;
   }
@@ -351,7 +351,7 @@ Agri.ready.then(async function startAiSimHub(user) {
     for (const r of [...runs].reverse().slice(0, 6)) {
       items.push(`
         <div class="ai-log-item narrative">
-          <strong>📅 [${escape(r.zone_id)}/${escape(r.plot_id)}] Ngày ${r.sim_day} (${escape(r.stage)}) · +${r.growth_delta_cm}cm · ${r.health_delta >= 0 ? '+' : ''}${r.health_delta}♥</strong>
+          <strong>📅 [${escape(r.zone_id)}/${escape(r.plot_id)}] Day ${r.sim_day} (${escape(r.stage)}) · +${r.growth_delta_cm}cm · ${r.health_delta >= 0 ? '+' : ''}${r.health_delta}♥</strong>
           <div>${escape(r.daily_narrative)}</div>
         </div>
       `);
@@ -367,7 +367,7 @@ Agri.ready.then(async function startAiSimHub(user) {
 
     feed.innerHTML = items.length
       ? items.join('')
-      : '<p class="muted">Chưa có nhật ký AI hoặc Auto-Control cho Plot này.</p>';
+      : '<p class="muted">No activity logs yet.</p>';
   }
 
   async function refreshLiveSensors() {
@@ -377,8 +377,8 @@ Agri.ready.then(async function startAiSimHub(user) {
       const modeLabel = get('autopilot-mode-text');
       if (modeLabel) {
         modeLabel.textContent = live.auto_pilot_enabled
-          ? '🤖 Auto-Pilot Hệ thống: ĐANG BẬT'
-          : '⚪ Auto-Pilot: TẮT (Bật tại Overview)';
+          ? '🤖 Auto-Pilot: ON'
+          : '⚪ Auto-Pilot: OFF';
         modeLabel.style.background = live.auto_pilot_enabled ? '#dff7c8' : '#eef1eb';
         modeLabel.style.color = live.auto_pilot_enabled ? '#245805' : '#56694a';
       }
@@ -389,7 +389,7 @@ Agri.ready.then(async function startAiSimHub(user) {
           knownSensorKeys.add(scopedKey);
           if (initialPollDone) {
             const unitTxt = s.unit ? ` (${s.unit})` : '';
-            showToast(`🔌 Đã thêm cảm biến mới vào ${live.zone_id}/${live.plot_id}: ${s.display_name}${unitTxt}`);
+            showToast(`🔌 New sensor added to ${live.zone_id}/${live.plot_id}: ${s.display_name}${unitTxt}`);
           }
         }
       }
@@ -402,7 +402,7 @@ Agri.ready.then(async function startAiSimHub(user) {
       renderActuators(live.actuators || []);
       renderLogs(simRunsCache, live.control_logs || []);
     } catch (err) {
-      setStatus(`Lỗi tải cảm biến Plot: ${err.message}`);
+      setStatus(`Error loading sensors: ${err.message}`);
     }
   }
 
@@ -413,7 +413,7 @@ Agri.ready.then(async function startAiSimHub(user) {
       const st = data.state;
       simRunsCache = data.runs || [];
 
-      get('sim-kpi-day').textContent = `Ngày ${st.current_day} / 30`;
+      get('sim-kpi-day').textContent = `Day ${st.current_day} / 30`;
       get('sim-kpi-stage').textContent = STAGE_LABELS[st.stage] || st.stage;
       get('sim-kpi-height').textContent = `${Number(st.height_cm).toFixed(1)} cm`;
       get('sim-kpi-health').textContent = `${st.health_score} / 100`;
@@ -421,7 +421,7 @@ Agri.ready.then(async function startAiSimHub(user) {
 
       renderGrowthChart(simRunsCache);
     } catch (err) {
-      setStatus(`Lỗi tải trạng thái mô phỏng Plot: ${err.message}`);
+      setStatus(`Error loading simulation state: ${err.message}`);
     }
   }
 
@@ -430,13 +430,13 @@ Agri.ready.then(async function startAiSimHub(user) {
       clearInterval(autoDayTimer);
       autoDayTimer = null;
       const playBtn = get('btn-sim-auto-play');
-      if (playBtn) playBtn.textContent = '▶ Tự chạy ngày ảo (6s/ngày)';
+      if (playBtn) playBtn.textContent = '▶ Auto-Run';
     }
     saveSelectedLocation();
     initialPollDone = false;
     knownSensorKeys.clear();
     updateLocationBadge();
-    setStatus(`📍 Đang xem dữ liệu & mô phỏng riêng cho ${currentZoneId()} / ${currentPlotId()}.`);
+    setStatus('');
     await refreshSimState();
     await refreshLiveSensors();
   }
@@ -458,7 +458,7 @@ Agri.ready.then(async function startAiSimHub(user) {
     if (btn) btn.disabled = true;
     const zId = currentZoneId();
     const pId = currentPlotId();
-    setStatus(`Đang tổng hợp dữ liệu của ${zId}/${pId} gửi cho AI mô phỏng tăng trưởng...`);
+    setStatus(`Simulating next day for ${zId}/${pId}…`);
     try {
       const res = await Agri.api('/sim/step', {
         method: 'POST',
@@ -468,17 +468,17 @@ Agri.ready.then(async function startAiSimHub(user) {
           plot_id: pId
         })
       });
-      const modeTag = res.used_fallback ? 'Fallback Python' : 'Gemini AI';
-      let msg = `✓ [${res.zone_id}/${res.plot_id}] Ngày ${res.day} (${modeTag}): Cao ${res.height_cm} cm (+${res.growth_delta_cm}), Sức khỏe ${res.health_score}/100.`;
+      const modeTag = res.used_fallback ? 'Rule Fallback' : 'Gemini AI';
+      let msg = `✓ [${res.zone_id}/${res.plot_id}] Day ${res.day} (${modeTag}): Height ${res.height_cm} cm (+${res.growth_delta_cm}), Health ${res.health_score}/100.`;
       if (res.applied_thresholds && res.applied_thresholds.length) {
-        msg += ` ✨ AI đã cập nhật ${res.applied_thresholds.length} ngưỡng cho giai đoạn ${res.stage}!`;
-        showToast(`✨ [${res.zone_id}/${res.plot_id}] AI cập nhật ngưỡng giai đoạn ${res.stage}!`);
+        msg += ` ✨ Updated ${res.applied_thresholds.length} thresholds for ${res.stage} stage.`;
+        showToast(`✨ [${res.zone_id}/${res.plot_id}] AI updated thresholds for ${res.stage} stage!`);
       }
       setStatus(msg);
       await refreshSimState();
       await refreshLiveSensors();
     } catch (err) {
-      setStatus(`Lỗi mô phỏng Plot ${zId}/${pId}: ${err.message}`);
+      setStatus(`Simulation error (${zId}/${pId}): ${err.message}`);
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -492,11 +492,11 @@ Agri.ready.then(async function startAiSimHub(user) {
     if (autoDayTimer) {
       clearInterval(autoDayTimer);
       autoDayTimer = null;
-      btn.textContent = '▶ Tự chạy ngày ảo (6s/ngày)';
-      setStatus('Đã tạm dừng tự chạy ngày ảo.');
+      btn.textContent = '▶ Auto-Run';
+      setStatus('Auto-run paused.');
     } else {
-      btn.textContent = '⏸ Dừng tự chạy';
-      setStatus(`Đang tự chạy mô phỏng cho ${currentZoneId()}/${currentPlotId()} (6s/ngày)...`);
+      btn.textContent = '⏸ Pause';
+      setStatus(`Auto-running simulation for ${currentZoneId()}/${currentPlotId()}…`);
       stepOneDay();
       autoDayTimer = setInterval(stepOneDay, 6000);
     }
@@ -516,13 +516,13 @@ Agri.ready.then(async function startAiSimHub(user) {
           fault: 'heatwave'
         })
       });
-      showToast(`🔥 [${zId}/${pId}] Giả lập nhiệt độ vọt lên 35.5°C!`);
+      showToast(`🔥 [${zId}/${pId}] Simulated heatwave (35.5°C)`);
       setStatus(res.auto_pilot_enabled
-        ? `🔥 [${zId}/${pId}] Nắng nóng 35.5°C → Auto-Control đã tự bật Quạt hạ nhiệt!`
-        : `🔥 [${zId}/${pId}] Đã đặt 35.5°C. Hãy bật Auto-Pilot để xem hệ thống tự hạ nhiệt!`);
+        ? `🔥 [${zId}/${pId}] Temperature 35.5°C → Auto-Control activated cooling fan.`
+        : `🔥 [${zId}/${pId}] Temperature set to 35.5°C.`);
       await refreshLiveSensors();
     } catch (err) {
-      setStatus(`Lỗi giả lập nhiệt: ${err.message}`);
+      setStatus(`Heat simulation error: ${err.message}`);
     }
   });
 
@@ -540,13 +540,13 @@ Agri.ready.then(async function startAiSimHub(user) {
           fault: 'drought'
         })
       });
-      showToast(`🏜️ [${zId}/${pId}] Giả lập đất khô 22%!`);
+      showToast(`🏜️ [${zId}/${pId}] Simulated dry soil (22%)`);
       setStatus(res.auto_pilot_enabled
-        ? `🏜️ [${zId}/${pId}] Đất khô 22% → Auto-Control đã tự bật Máy bơm tưới!`
-        : `🏜️ [${zId}/${pId}] Đã đặt độ ẩm đất 22%. Hãy bật Auto-Pilot để xem Máy bơm tự tưới!`);
+        ? `🏜️ [${zId}/${pId}] Soil moisture 22% → Auto-Control activated irrigation pump.`
+        : `🏜️ [${zId}/${pId}] Soil moisture set to 22%.`);
       await refreshLiveSensors();
     } catch (err) {
-      setStatus(`Lỗi giả lập khô đất: ${err.message}`);
+      setStatus(`Dry soil simulation error: ${err.message}`);
     }
   });
 
@@ -554,7 +554,7 @@ Agri.ready.then(async function startAiSimHub(user) {
     if (!hasValidPlot) return;
     const zId = currentZoneId();
     const pId = currentPlotId();
-    setStatus(`🔌 Đang gắn cảm biến CO₂ & BH1750 Lux vào vị trí ${zId}/${pId}...`);
+    setStatus(`🔌 Attaching CO₂ & BH1750 Lux sensors to ${zId}/${pId}…`);
     try {
       await Agri.api('/sensors/discover', {
         method: 'POST',
@@ -565,10 +565,10 @@ Agri.ready.then(async function startAiSimHub(user) {
           readings: { co2_ppm: 950, bh1750_lx: 18000 }
         })
       });
-      setStatus(`✓ Đã gắn cảm biến CO₂ & BH1750 vào đúng ${zId}/${pId}!`);
+      setStatus(`✓ Added CO₂ & BH1750 sensors to ${zId}/${pId}.`);
       await refreshLiveSensors();
     } catch (err) {
-      setStatus(`Lỗi Auto-Discovery: ${err.message}`);
+      setStatus(`Auto-Discovery error: ${err.message}`);
     }
   });
 
@@ -583,7 +583,7 @@ Agri.ready.then(async function startAiSimHub(user) {
 
     const zId = currentZoneId();
     const pId = currentPlotId();
-    setStatus(`🔌 Đang gắn cảm biến "${rawKey}": ${numVal} vào ${zId}/${pId}...`);
+    setStatus(`🔌 Attaching "${rawKey}" (${numVal}) to ${zId}/${pId}…`);
     try {
       await Agri.api('/sensors/discover', {
         method: 'POST',
@@ -596,10 +596,10 @@ Agri.ready.then(async function startAiSimHub(user) {
       });
       keyInput.value = '';
       valInput.value = '';
-      setStatus(`✓ Đã gắn cảm biến "${rawKey}" vào đúng vị trí ${zId}/${pId}!`);
+      setStatus(`✓ Added sensor "${rawKey}" to ${zId}/${pId}.`);
       await refreshLiveSensors();
     } catch (err) {
-      setStatus(`Lỗi gắn cảm biến tùy chỉnh: ${err.message}`);
+      setStatus(`Custom sensor error: ${err.message}`);
     }
   });
 
@@ -609,17 +609,17 @@ Agri.ready.then(async function startAiSimHub(user) {
       clearInterval(autoDayTimer);
       autoDayTimer = null;
       const playBtn = get('btn-sim-auto-play');
-      if (playBtn) playBtn.textContent = '▶ Tự chạy ngày ảo (6s/ngày)';
+      if (playBtn) playBtn.textContent = '▶ Auto-Run';
     }
     const zId = currentZoneId();
     const pId = currentPlotId();
     try {
       await Agri.api(`/sim/reset/${greenhouseId}?${zpQuery()}`, { method: 'POST' });
-      setStatus(`↺ Đã reset mô phỏng của ${zId}/${pId} về Ngày 0.`);
+      setStatus(`↺ Reset simulation for ${zId}/${pId} to Day 0.`);
       await refreshSimState();
       await refreshLiveSensors();
     } catch (err) {
-      setStatus(`Lỗi reset: ${err.message}`);
+      setStatus(`Reset error: ${err.message}`);
     }
   });
 

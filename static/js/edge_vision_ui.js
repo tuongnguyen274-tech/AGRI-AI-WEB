@@ -25,7 +25,7 @@ Agri.ready.then(async function startEdgeVisionUi(user) {
     img.hidden = false;
     img.src = `/api/greenhouses/${greenhouseId}/edge-vision/stream?t=${Date.now()}`;
     const btn = get('edge-ai-btn-toggle');
-    if (btn) btn.textContent = '⏹ Tạm dừng xem Live Stream';
+    if (btn) btn.textContent = '⏹ Pause Live Stream';
   }
 
   function closeLiveStream() {
@@ -35,7 +35,7 @@ Agri.ready.then(async function startEdgeVisionUi(user) {
     img.hidden = true;
     img.removeAttribute('src');
     const btn = get('edge-ai-btn-toggle');
-    if (btn) btn.textContent = '▶ Xem Live Stream Detection';
+    if (btn) btn.textContent = '▶ View Live Stream';
   }
 
   async function pollEdgeStatus() {
@@ -60,8 +60,8 @@ Agri.ready.then(async function startEdgeVisionUi(user) {
         }
       } else {
         badge.textContent = st.frame_seq > 0
-          ? `⚪ EDGE TẠM NGẮT (${st.device_id || 'EDGE'})`
-          : '⚪ Đang chờ Laptop Edge / Raspberry Pi kết nối...';
+          ? `⚪ EDGE DISCONNECTED (${st.device_id || 'EDGE'})`
+          : '⚪ Edge Offline';
         badge.style.background = '#eef1eb';
         badge.style.color = '#56694a';
         if (snapBtn) snapBtn.disabled = st.frame_seq === 0;
@@ -73,11 +73,11 @@ Agri.ready.then(async function startEdgeVisionUi(user) {
 
       if (kpis) {
         kpis.innerHTML = `
-          <div class="ai-kpi-box"><small>Tốc độ Stream</small><strong>${st.fps.toFixed(1)} FPS</strong></div>
-          <div class="ai-kpi-box"><small>Độ trễ YOLOv8</small><strong>${st.inference_ms.toFixed(0)} ms</strong></div>
-          <div class="ai-kpi-box"><small>Tổng phát hiện</small><strong>${st.total_detections}</strong></div>
+          <div class="ai-kpi-box"><small>Stream Rate</small><strong>${st.fps.toFixed(1)} FPS</strong></div>
+          <div class="ai-kpi-box"><small>YOLOv8 Latency</small><strong>${st.inference_ms.toFixed(0)} ms</strong></div>
+          <div class="ai-kpi-box"><small>Detections</small><strong>${st.total_detections}</strong></div>
           <div class="ai-kpi-box" style="${abnormal > 0 ? 'border-color:#e56b3e;background:#fff5f0' : ''}">
-            <small>Lá bất thường</small>
+            <small>Abnormal Leaves</small>
             <strong style="color:${abnormal > 0 ? '#bd2d08' : '#264017'}">${abnormal} ${abnormal > 0 ? '⚠️' : '✓'}</strong>
           </div>
         `;
@@ -86,8 +86,8 @@ Agri.ready.then(async function startEdgeVisionUi(user) {
       if (findingsBox) {
         if (!st.findings || !st.findings.length) {
           findingsBox.innerHTML = st.online
-            ? '<span class="muted">Đang stream trực tiếp — hiện chưa phát hiện đối tượng lá trong khung hình.</span>'
-            : `<span class="muted">Chạy <code>python edge_node/edge_cam_worker.py --server ws://&lt;IP_WEB&gt;:8000 --greenhouse-id ${greenhouseId}</code> trên Laptop Edge để phát hình.</span>`;
+            ? '<span class="muted">Streaming live — no leaves detected in frame.</span>'
+            : '';
         } else {
           findingsBox.innerHTML = st.findings.slice(0, 8).map(f => {
             const isAbn = f.label === 'abnormal_leaf';
@@ -110,16 +110,16 @@ Agri.ready.then(async function startEdgeVisionUi(user) {
     const btn = get('edge-ai-btn-snapshot');
     const msg = get('edge-ai-msg');
     if (btn) btn.disabled = true;
-    if (msg) msg.textContent = 'Đang lưu khung hình Edge đã detect vào hồ sơ Vision & AI...';
+    if (msg) msg.textContent = 'Saving snapshot…';
     try {
       const scan = await Agri.api(`/greenhouses/${greenhouseId}/edge-vision/snapshot`, {
         method: 'POST'
       });
       if (msg) {
-        msg.textContent = `✓ Đã lưu bản quét #${scan.id} (${scan.total_detections} phát hiện) vào Database! Bạn có thể sang tab Farming Assistant hỏi AI ngay.`;
+        msg.textContent = `✓ Saved scan #${scan.id} (${scan.total_detections} detections).`;
       }
     } catch (err) {
-      if (msg) msg.textContent = `✗ Không thể chụp lưu: ${err.message}`;
+      if (msg) msg.textContent = `✗ Snapshot failed: ${err.message}`;
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -128,7 +128,7 @@ Agri.ready.then(async function startEdgeVisionUi(user) {
   get('edge-ai-live-img')?.addEventListener('error', () => {
     const msg = get('edge-ai-msg');
     if (msg && streamOpen) {
-      msg.textContent = 'Chưa có luồng hình ảnh từ Laptop Edge AI. Khi Laptop Edge bắt đầu chạy, luồng sẽ tự hiển thị.';
+      msg.textContent = 'Waiting for Edge stream…';
     }
   });
 

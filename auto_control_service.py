@@ -31,10 +31,10 @@ from virtual_devices import DEVICES as VIRTUAL_LABELS, VirtualAction, VirtualAct
 
 
 ACTUATOR_VI_NAMES = {
-    'fan': 'Quạt thông gió',
-    'pump': 'Máy bơm tưới',
-    'light': 'Đèn quang hợp',
-    'roof': 'Cửa mái thông gió',
+    'fan': 'Ventilation fan',
+    'pump': 'Irrigation pump',
+    'light': 'Grow light',
+    'roof': 'Roof vent',
 }
 
 
@@ -221,7 +221,7 @@ def _dispatch_system_actuators(
         if v_act is not None and v_act.state != desired:
             v_act.state = desired
             v_act.updated_at = now
-            return True, f' [Đã bật/tắt thiết bị hệ thống: {kind} → {desired}]'
+            return True, f' [Virtual device: {kind} → {desired}]'
         return False, ''
 
     real_acts = db.scalars(
@@ -231,7 +231,7 @@ def _dispatch_system_actuators(
         )
     ).all()
     if not real_acts:
-        return False, ' [Chưa đăng ký Actuator phần cứng trong Operations → Device Control]'
+        return False, ' [No hardware actuator registered in Operations → Device Control]'
 
     notes = []
     dispatched = False
@@ -242,7 +242,7 @@ def _dispatch_system_actuators(
             else desired
         )
         if not real_act.authorized:
-            notes.append(f'{real_act.actuator_key} chưa tích Authorized')
+            notes.append(f'{real_act.actuator_key} not authorized')
             continue
         if real_act.mode != 'auto':
             real_act.mode = 'auto'
@@ -278,7 +278,7 @@ def _dispatch_system_actuators(
         try:
             enqueue_command(db, real_act, hw_action, source='AUTO')
             dispatched = True
-            notes.append(f'Đã xếp hàng lệnh MQTT {hw_action} → {real_act.actuator_key}')
+            notes.append(f'Queued MQTT {hw_action} → {real_act.actuator_key}')
         except Exception as exc:
             detail = getattr(exc, 'detail', str(exc))
             notes.append(f'{real_act.actuator_key}: {detail}')
@@ -380,13 +380,13 @@ def evaluate_hysteresis_control(
                 'air_temperature',
                 t_val,
                 t_max,
-                f'Nhiệt độ {t_val:.1f}°C > ngưỡng {t_max:.1f}°C → Đang bật Quạt hạ nhiệt (mục tiêu ≤ {safe_target:.1f}°C)',
+                f'Air temperature {t_val:.1f}°C > {t_max:.1f}°C → Ventilation fan ON (target ≤ {safe_target:.1f}°C)',
             )
             fan_safe_to_stop = False
         elif t_val > safe_target:
             fan_safe_to_stop = False
         else:
-            fan_stop_note = f'Nhiệt độ đã ổn định về {t_val:.1f}°C (≤ {safe_target:.1f}°C) → Tự tắt Quạt'
+            fan_stop_note = f'Air temperature stabilized at {t_val:.1f}°C (≤ {safe_target:.1f}°C) → Ventilation fan OFF'
 
     h_val = values.get('air_humidity')
     h_min, h_max = bounds.get('air_humidity', (None, None))
@@ -398,13 +398,13 @@ def evaluate_hysteresis_control(
                 'air_humidity',
                 h_val,
                 h_max,
-                f'Độ ẩm khí {h_val:.1f}% > ngưỡng {h_max:.1f}% → Tự bật Quạt thông thoáng (mục tiêu ≤ {safe_h:.1f}%)',
+                f'Air humidity {h_val:.1f}% > {h_max:.1f}% → Ventilation fan ON (target ≤ {safe_h:.1f}%)',
             )
             fan_safe_to_stop = False
         elif h_val > safe_h:
             fan_safe_to_stop = False
         elif not fan_stop_note:
-            fan_stop_note = f'Độ ẩm không khí đã ổn định ({h_val:.1f}% ≤ {safe_h:.1f}%) → Tự tắt Quạt'
+            fan_stop_note = f'Air humidity stabilized ({h_val:.1f}% ≤ {safe_h:.1f}%) → Ventilation fan OFF'
 
     co2_val = values.get('co2_ppm')
     c_min, c_max = bounds.get('co2_ppm', (None, None))
@@ -415,7 +415,7 @@ def evaluate_hysteresis_control(
                 'co2_ppm',
                 co2_val,
                 c_max,
-                f'Nồng độ CO₂ {co2_val:.0f} ppm > {c_max:.0f} ppm → Tự bật Quạt trao đổi khí',
+                f'CO₂ {co2_val:.0f} ppm > {c_max:.0f} ppm → Ventilation fan ON',
             )
             fan_safe_to_stop = False
         elif co2_val > safe_c:
@@ -438,7 +438,7 @@ def evaluate_hysteresis_control(
             'air_temperature',
             ref_val,
             ref_thr,
-            fan_stop_note or 'Môi trường đã về vùng đệm an toàn → Tự tắt Quạt',
+            fan_stop_note or 'Conditions within hysteresis deadband → Ventilation fan OFF',
         )
         if ev:
             events.append(ev)
@@ -461,7 +461,7 @@ def evaluate_hysteresis_control(
                 'soil_moisture',
                 s_val,
                 s_min,
-                f'Độ ẩm đất {s_val:.1f}% < ngưỡng {s_min:.1f}% → Đang bật Bơm tưới ẩm (mục tiêu ≥ {safe_soil:.1f}%)',
+                f'Soil moisture {s_val:.1f}% < {s_min:.1f}% → Irrigation pump ON (target ≥ {safe_soil:.1f}%)',
             )
             if ev:
                 events.append(ev)
@@ -476,7 +476,7 @@ def evaluate_hysteresis_control(
                 'soil_moisture',
                 s_val,
                 safe_soil,
-                f'Độ ẩm đất đã đạt {s_val:.1f}% (≥ {safe_soil:.1f}%) → Đã ổn định, tự tắt Bơm',
+                f'Soil moisture reached {s_val:.1f}% (≥ {safe_soil:.1f}%) → Irrigation pump OFF',
             )
             if ev:
                 events.append(ev)
@@ -503,7 +503,7 @@ def evaluate_hysteresis_control(
                 light_metric,
                 l_val,
                 l_min,
-                f'Ánh sáng {l_val:.0f} lux < ngưỡng {l_min:.0f} lux → Tự bật Đèn quang hợp (mục tiêu ≥ {safe_lux:.0f} lux)',
+                f'Light {l_val:.0f} lux < {l_min:.0f} lux → Grow light ON (target ≥ {safe_lux:.0f} lux)',
             )
             if ev:
                 events.append(ev)
@@ -518,7 +518,7 @@ def evaluate_hysteresis_control(
                 light_metric,
                 l_val,
                 safe_lux,
-                f'Ánh sáng đã đủ {l_val:.0f} lux (≥ {safe_lux:.0f} lux) → Tự tắt Đèn quang hợp',
+                f'Light reached {l_val:.0f} lux (≥ {safe_lux:.0f} lux) → Grow light OFF',
             )
             if ev:
                 events.append(ev)

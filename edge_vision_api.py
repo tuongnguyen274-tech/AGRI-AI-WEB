@@ -195,8 +195,8 @@ def persist_edge_scan_and_alert(
     if abnormal_count > 0:
         severity = 'critical' if abnormal_count >= 3 else 'warning'
         msg = (
-            f'[Edge AI {device_id}] YOLOv8 phát hiện {abnormal_count} lá bất thường '
-            f'(abnormal_leaf) trên tổng số {total_detections} lá.'
+            f'[Edge AI {device_id}] YOLOv8 detected {abnormal_count} abnormal leaf/leaves '
+            f'out of {total_detections} total detections.'
         )[:500]
         existing = db.scalar(
             select(Alert).where(

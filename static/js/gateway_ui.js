@@ -277,7 +277,7 @@ Agri.ready.then(async function startGatewayControls(user) {
     if (adaptBtn) {
       adaptBtn.addEventListener('click', async () => {
         adaptBtn.disabled = true;
-        message.textContent = 'Đang gọi AI tối ưu bộ ngưỡng theo loại cây trồng và giai đoạn hiện tại...';
+        message.textContent = 'Optimizing thresholds with AI…';
         try {
           const res = await Agri.api(apiPath('/thresholds/ai-adapt'), {
             method: 'POST',
@@ -287,7 +287,7 @@ Agri.ready.then(async function startGatewayControls(user) {
           const summaryList = (res.applied_thresholds || []).map(t => `${t.metric}: ${t.min}–${t.max}`).join(', ');
           message.textContent = `✨ ${res.summary} (${summaryList})`;
         } catch (error) {
-          message.textContent = `Lỗi AI tối ưu ngưỡng: ${error.message}`;
+          message.textContent = `AI threshold adaptation failed: ${error.message}`;
         } finally {
           adaptBtn.disabled = false;
         }

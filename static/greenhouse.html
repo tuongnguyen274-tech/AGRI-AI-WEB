@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Greenhouse overview | AGRI-AI</title>
-  <link rel="stylesheet" href="/styles.css?v=0.13.6">
+  <link rel="stylesheet" href="/styles.css?v=0.13.7">
   <script src="/js/common.js?v=20261207-bell-removed-3" defer></script>
-  <script src="/js/greenhouse.js?v=0.13.6" defer></script>
-  <script defer src="/js/gateway_ui.js?v=0.13.6"></script>
+  <script src="/js/greenhouse.js?v=0.13.7" defer></script>
+  <script defer src="/js/gateway_ui.js?v=0.13.7"></script>
 </head>
 <body data-page="greenhouse">
   <div id="site-header"></div>
@@ -17,20 +17,16 @@
     <nav class="analytics-nav" aria-label="Greenhouse sections"></nav>
     <section class="card ai-sim-hub" style="margin-bottom:18px">
       <div class="ai-sim-top">
-        <div>
-          <div class="kicker">TRUNG TÂM ĐIỀU KHIỂN TOÀN HỆ THỐNG · MASTER AUTO-PILOT</div>
-          <h3 style="margin:4px 0">🤖 Auto-Pilot Toàn nhà kính &amp; AI Tối ưu Ngưỡng (Đồng bộ Settings &amp; Actuators)</h3>
-          <p class="muted" style="margin:0">Công tắc duy nhất điều khiển chế độ tự động (Hysteresis 3s) cho toàn bộ thiết bị của nhà kính này.</p>
-        </div>
+        <h3 style="margin:4px 0">Auto-Pilot &amp; AI Thresholds</h3>
         <label class="autopilot-switch">
           <input type="checkbox" id="overview-autopilot-toggle">
-          <span id="overview-autopilot-text">Auto-Pilot: TẮT</span>
+          <span id="overview-autopilot-text">Auto-Pilot: OFF</span>
         </label>
       </div>
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-top:12px">
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-          <button type="button" class="ai-btn primary-sim" id="overview-ai-adapt-btn">✨ AI Adapt Thresholds (Cập nhật ngưỡng vào Settings)</button>
-          <a id="open-ai-sim-hub" class="ai-btn action-link" href="/greenhouses" style="text-decoration:none">🌱 Mô phỏng Sinh trưởng &amp; Gắn cảm biến →</a>
+          <button type="button" class="ai-btn primary-sim" id="overview-ai-adapt-btn">✨ AI Adapt Thresholds</button>
+          <a id="open-ai-sim-hub" class="ai-btn action-link" href="/greenhouses" style="text-decoration:none">🌱 Growth Simulator →</a>
         </div>
         <span id="overview-autopilot-msg" class="muted" style="font-weight:600;color:#2c5910"></span>
       </div>

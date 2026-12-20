@@ -50,8 +50,8 @@ Agri.ready.then(async user => {
       }
       if (masterText) {
         masterText.textContent = live.auto_pilot_enabled
-          ? 'Auto-Pilot Toàn hệ thống: ĐANG BẬT'
-          : 'Auto-Pilot Toàn hệ thống: TẮT';
+          ? 'Auto-Pilot: ON'
+          : 'Auto-Pilot: OFF';
       }
       if (actStrip && Array.isArray(live.actuators)) {
         const icons = { fan: '🌀', pump: '💧', light: '☀️', roof: '🪟' };
@@ -69,7 +69,7 @@ Agri.ready.then(async user => {
           knownDynamicKeys.add(s.metric_key);
           if (initialDynamicSyncDone) {
             const u = s.unit ? ` (${s.unit})` : '';
-            showOverviewToast(`🔌 Đã phát hiện cảm biến mới trên nhà kính: ${s.display_name}${u}`);
+            showOverviewToast(`🔌 New sensor detected: ${s.display_name}${u}`);
           }
         }
 
@@ -103,7 +103,7 @@ Agri.ready.then(async user => {
           const formatted = Number(s.value).toLocaleString(undefined, { maximumFractionDigits: 2 });
           valEl.textContent = `${formatted}${s.unit ? ' ' + s.unit : ''}`;
           const thrInfo = (s.min_threshold != null && s.max_threshold != null)
-            ? `Ngưỡng: ${s.min_threshold}–${s.max_threshold}${s.unit ? ' ' + s.unit : ''} · ${locTxt}`
+            ? `Range: ${s.min_threshold}–${s.max_threshold}${s.unit ? ' ' + s.unit : ''} · ${locTxt}`
             : `AI Plug-and-Play · ${locTxt}`;
           srcEl.textContent = thrInfo;
         }
@@ -319,12 +319,12 @@ Agri.ready.then(async user => {
       askAi.id = 'plot-ask-ai';
       askAi.className = 'primary action-link';
       askAi.style.marginTop = '14px';
-      askAi.textContent = '✨ Hỏi AI về Plot này';
+      askAi.textContent = '✨ Ask AI about this Plot';
       askAi.href = `/greenhouses/${id}/ai-assistant?` + new URLSearchParams({
         scope: 'plot',
         zone_id: zone.id,
         plot_id: plot.id,
-        prompt: `Phân tích tình trạng hiện tại của ${zone.name} - ${plot.name} (trạng thái: ${state}) và đề xuất cách xử lý.`
+        prompt: `Analyze the current condition of ${zone.name} - ${plot.name} (status: ${state}) and recommend actions.`
       }).toString();
       readings.after(askAi);
 
@@ -467,12 +467,12 @@ Agri.ready.then(async user => {
       });
       if (msg) {
         msg.textContent = enabled
-          ? '✓ Đã BẬT Auto-Pilot cho toàn bộ nhà kính & chuyển Actuator sang chế độ tự động!'
-          : 'Đã TẮT Auto-Pilot toàn nhà kính (chế độ Manual).';
+          ? '✓ Auto-Pilot enabled'
+          : 'Auto-Pilot disabled';
       }
       await syncDynamicOverviewSensors();
     } catch (err) {
-      if (msg) msg.textContent = `Lỗi: ${err.message}`;
+      if (msg) msg.textContent = `Error: ${err.message}`;
     }
   });
 
@@ -480,18 +480,18 @@ Agri.ready.then(async user => {
     const btn = document.getElementById('overview-ai-adapt-btn');
     const msg = document.getElementById('overview-autopilot-msg');
     if (btn) btn.disabled = true;
-    if (msg) msg.textContent = 'Đang gọi AI tối ưu bộ ngưỡng & đồng bộ thẳng vào trang Settings...';
+    if (msg) msg.textContent = 'Optimizing thresholds with AI…';
     try {
       const res = await Agri.api(`/greenhouses/${id}/thresholds/ai-adapt`, {
         method: 'POST',
         body: JSON.stringify({})
       });
       const detail = (res.applied_thresholds || []).map(t => `${t.metric}: ${t.min}–${t.max}`).join(', ');
-      if (msg) msg.textContent = `✨ Đã đồng bộ ngưỡng mới vào Settings & Actuators (${detail})`;
-      showOverviewToast('✨ Đã cập nhật ngưỡng AI đồng bộ vào trang Settings!');
+      if (msg) msg.textContent = `✨ Thresholds updated (${detail})`;
+      showOverviewToast('✨ AI thresholds synchronized to Settings!');
       await updateLiveNumbers();
     } catch (err) {
-      if (msg) msg.textContent = `Lỗi AI Adapt: ${err.message}`;
+      if (msg) msg.textContent = `AI Adapt error: ${err.message}`;
     } finally {
       if (btn) btn.disabled = false;
     }

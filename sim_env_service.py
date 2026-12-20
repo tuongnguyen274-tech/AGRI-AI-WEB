@@ -30,7 +30,7 @@ from virtual_devices import DEVICES as VIRTUAL_DEVICE_KINDS, VirtualActuator
 
 CORE_SENSOR_META: dict[str, dict] = {
     'air_temperature': {
-        'display_name': 'Nhiệt độ không khí',
+        'display_name': 'Air temperature',
         'unit': '°C',
         'category': 'temperature',
         'icon': 'thermometer',
@@ -38,7 +38,7 @@ CORE_SENSOR_META: dict[str, dict] = {
         'default_val': 24.5,
     },
     'air_humidity': {
-        'display_name': 'Độ ẩm không khí',
+        'display_name': 'Air humidity',
         'unit': '%',
         'category': 'humidity',
         'icon': 'droplet',
@@ -46,7 +46,7 @@ CORE_SENSOR_META: dict[str, dict] = {
         'default_val': 65.0,
     },
     'soil_moisture': {
-        'display_name': 'Độ ẩm đất',
+        'display_name': 'Soil moisture',
         'unit': '%',
         'category': 'soil',
         'icon': 'sprout',
@@ -54,7 +54,7 @@ CORE_SENSOR_META: dict[str, dict] = {
         'default_val': 58.0,
     },
     'light_lux': {
-        'display_name': 'Ánh sáng nhà kính',
+        'display_name': 'Light',
         'unit': 'lux',
         'category': 'light',
         'icon': 'sun',
@@ -62,7 +62,7 @@ CORE_SENSOR_META: dict[str, dict] = {
         'default_val': 14000.0,
     },
     'ph': {
-        'display_name': 'Độ pH đất / dung dịch',
+        'display_name': 'pH',
         'unit': 'pH',
         'category': 'nutrient',
         'icon': 'flask',
@@ -185,7 +185,7 @@ def resolve_zone_plot(
             if require_explicit:
                 raise HTTPException(
                     422,
-                    'Trên nhà kính Simulator, vui lòng chọn rõ cả Zone và Plot trước khi thao tác.',
+                    'Please select both Zone and Plot on Simulator greenhouses.',
                 )
             first_z = zones[0]
             first_p = (first_z.get('plots') or [{}])[0]
@@ -194,10 +194,10 @@ def resolve_zone_plot(
 
         matched_z = next((z for z in zones if str(z.get('id')) == z_in), None)
         if matched_z is None:
-            raise HTTPException(422, f'Zone "{z_in}" không tồn tại trong nhà kính Simulator này.')
+            raise HTTPException(422, f'Zone "{z_in}" does not exist in this Simulator greenhouse.')
         matched_p = next((p for p in (matched_z.get('plots') or []) if str(p.get('id')) == p_in), None)
         if matched_p is None:
-            raise HTTPException(422, f'Plot "{p_in}" không thuộc Zone "{z_in}".')
+            raise HTTPException(422, f'Plot "{p_in}" does not belong to Zone "{z_in}".')
 
         p_name = str(matched_p.get('name', ''))
         plot_crop = p_name.split('·', 1)[1].strip() if '·' in p_name else (gh.crop or 'lettuce')
@@ -581,11 +581,11 @@ def step_environment_physics(
 
 
 FAULT_PRESETS: dict[str, tuple[str, dict[str, float]]] = {
-    'heatwave': ('Giả lập nắng nóng đột ngột (35.5°C)', {'air_temperature': 35.5, 'air_humidity': 46.0}),
-    'drought': ('Giả lập khô hạn đất (22.0%)', {'soil_moisture': 22.0}),
-    'high_humidity': ('Giả lập ẩm độ cao (90.0%)', {'air_humidity': 90.0}),
-    'low_light': ('Giả lập thiếu sáng trời âm u (4,500 lux)', {'light_lux': 4500.0, 'bh1750_lx': 4500.0}),
-    'high_co2': ('Giả lập bí khí CO₂ cao (1,650 ppm)', {'co2_ppm': 1650.0}),
+    'heatwave': ('Simulated heatwave (35.5°C)', {'air_temperature': 35.5, 'air_humidity': 46.0}),
+    'drought': ('Simulated dry soil (22.0%)', {'soil_moisture': 22.0}),
+    'high_humidity': ('Simulated high humidity (90.0%)', {'air_humidity': 90.0}),
+    'low_light': ('Simulated low light (4,500 lux)', {'light_lux': 4500.0, 'bh1750_lx': 4500.0}),
+    'high_co2': ('Simulated high CO₂ (1,650 ppm)', {'co2_ppm': 1650.0}),
 }
 
 
@@ -600,7 +600,7 @@ def inject_environment_fault(
     if not gh.is_simulator:
         raise HTTPException(
             403,
-            'Giả lập sự cố môi trường chỉ áp dụng trên nhà kính Simulator (không làm sai lệch dữ liệu cảm biến thật).',
+            'Environmental fault injection is only permitted on Simulator greenhouses.',
         )
 
     rt = get_or_init_env(db, gh, zone_id, plot_id)
@@ -616,7 +616,7 @@ def inject_environment_fault(
 
     with _env_lock:
         if custom_values:
-            label = 'Giả lập thông số tùy chỉnh'
+            label = 'Simulated custom readings'
             for k, val in custom_values.items():
                 rt.values[k] = round(float(val), 2)
         else:

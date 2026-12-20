@@ -31,19 +31,19 @@ HARD_SAFETY_BOUNDS: dict[str, tuple[float, float]] = {
 
 STAGE_DEFAULT_THRESHOLDS: dict[str, list[dict]] = {
     'seedling': [
-        {'metric': 'air_temperature', 'min': 20.0, 'max': 25.0, 'reason': 'Giai đoạn cây con (seedling) cần nhiệt độ mát ổn định'},
-        {'metric': 'air_humidity', 'min': 65.0, 'max': 85.0, 'reason': 'Cây con cần độ ẩm không khí cao để tránh héo'},
-        {'metric': 'soil_moisture', 'min': 55.0, 'max': 75.0, 'reason': 'Giữ ẩm đất đều cho rễ non phát triển'},
+        {'metric': 'air_temperature', 'min': 20.0, 'max': 25.0, 'reason': 'Seedling stage requires steady moderate temperature'},
+        {'metric': 'air_humidity', 'min': 65.0, 'max': 85.0, 'reason': 'Seedlings need higher humidity to prevent wilting'},
+        {'metric': 'soil_moisture', 'min': 55.0, 'max': 75.0, 'reason': 'Consistent soil moisture supports young roots'},
     ],
     'vegetative': [
-        {'metric': 'air_temperature', 'min': 18.0, 'max': 26.0, 'reason': 'Giai đoạn sinh trưởng thân lá (vegetative)'},
-        {'metric': 'air_humidity', 'min': 55.0, 'max': 75.0, 'reason': 'Giảm nhẹ độ ẩm để tăng thoát hơi nước và hấp thu khoáng'},
-        {'metric': 'soil_moisture', 'min': 45.0, 'max': 70.0, 'reason': 'Độ ẩm đất tối ưu cho phát triển tán lá'},
+        {'metric': 'air_temperature', 'min': 18.0, 'max': 26.0, 'reason': 'Vegetative canopy expansion range'},
+        {'metric': 'air_humidity', 'min': 55.0, 'max': 75.0, 'reason': 'Moderate humidity promotes transpiration and nutrient uptake'},
+        {'metric': 'soil_moisture', 'min': 45.0, 'max': 70.0, 'reason': 'Optimal root-zone moisture for leaf growth'},
     ],
     'harvest': [
-        {'metric': 'air_temperature', 'min': 16.0, 'max': 24.0, 'reason': 'Giai đoạn cận thu hoạch (harvest) giúp lá giòn và ít đắng'},
-        {'metric': 'air_humidity', 'min': 50.0, 'max': 70.0, 'reason': 'Hạn chế nấm bệnh trước khi thu hoạch'},
-        {'metric': 'soil_moisture', 'min': 40.0, 'max': 65.0, 'reason': 'Giảm nhẹ ẩm đất để tích lũy chất khô'},
+        {'metric': 'air_temperature', 'min': 16.0, 'max': 24.0, 'reason': 'Cooler pre-harvest range improves leaf crispness'},
+        {'metric': 'air_humidity', 'min': 50.0, 'max': 70.0, 'reason': 'Lower humidity reduces pre-harvest fungal risk'},
+        {'metric': 'soil_moisture', 'min': 40.0, 'max': 65.0, 'reason': 'Slightly lower moisture concentrates dry matter'},
     ],
 }
 
@@ -240,7 +240,7 @@ def apply_llm_thresholds(
             crit_min = max(bounds[0], crit_min)
             crit_max = min(bounds[1], crit_max)
 
-        reason_txt = item.reason.strip() or 'AI tự động tối ưu theo giai đoạn sinh trưởng'
+        reason_txt = item.reason.strip() or 'AI-adapted for current growth stage'
 
         # Single source of truth: ALWAYS write directly to MonitoringProfile (Settings page table)
         # and clear any legacy PlotThresholdOverride rows so thresholds are 100% identical across all pages!
@@ -334,14 +334,14 @@ def adapt_thresholds_for_crop_with_llm(
 ) -> tuple[list[ThresholdUpdate], str, bool]:
     """Generate optimal system-wide sensor thresholds for a crop & growth stage via Gemini (with agronomy fallback)."""
     sys_prompt = (
-        'Bạn là chuyên gia nông học nhà kính thông minh. Hãy đề xuất bộ ngưỡng an toàn (min/max) '
-        'cho các cảm biến chính (`air_temperature`, `air_humidity`, `soil_moisture`, `ph`, `ec`, `light_lux`) '
-        'phù hợp nhất với loại cây trồng và giai đoạn sinh trưởng hiện tại. Trả về JSON chuẩn theo schema.'
+        'You are a smart greenhouse agronomist. Propose optimal safe min/max thresholds in English '
+        'for core sensors (`air_temperature`, `air_humidity`, `soil_moisture`, `soil_temperature`, `ph`, `ec`, `light_lux`) '
+        'tailored to the crop and growth stage. Return valid JSON matching the schema.'
     )
     user_prompt = (
-        f'Loại cây trồng: {crop or "Xà lách (lettuce)"}\n'
-        f'Giai đoạn hiện tại: {stage}\n'
-        f'Số đo môi trường hiện tại: {json.dumps(current_readings or {}, ensure_ascii=False)}'
+        f'Crop: {crop or "lettuce"}\n'
+        f'Current stage: {stage}\n'
+        f'Current sensor readings: {json.dumps(current_readings or {}, ensure_ascii=False)}'
     )
     try:
         out = _call_gemini_json(user_prompt, ThresholdAdaptOutput, sys_prompt, temperature=0.2)
@@ -355,23 +355,23 @@ def adapt_thresholds_for_crop_with_llm(
     c_low = (crop or 'lettuce').lower()
     if any(k in c_low for k in ('tomato', 'cà chua', 'pepper', 'ớt', 'cucumber', 'dưa')):
         fallback_list = [
-            ThresholdUpdate(metric='air_temperature', min=21.0, max=29.0, reason=f'Tối ưu cho {crop} ({stage})'),
-            ThresholdUpdate(metric='air_humidity', min=55.0, max=78.0, reason=f'Độ ẩm chuẩn hạn chế nấm trên {crop}'),
-            ThresholdUpdate(metric='soil_moisture', min=50.0, max=75.0, reason=f'Độ ẩm giá thể/đất cho {crop}'),
-            ThresholdUpdate(metric='soil_temperature', min=20.0, max=28.0, reason=f'Nhiệt độ rễ ổn định cho {crop}'),
-            ThresholdUpdate(metric='light_lux', min=12000.0, max=35000.0, reason=f'Ánh sáng quang hợp cho {crop}'),
-            ThresholdUpdate(metric='ph', min=5.8, max=6.8, reason=f'pH tối ưu hấp thu dinh dưỡng cho {crop}'),
-            ThresholdUpdate(metric='ec', min=1.5, max=2.8, reason=f'EC dinh dưỡng phù hợp cho {crop}'),
+            ThresholdUpdate(metric='air_temperature', min=21.0, max=29.0, reason=f'Optimal for {crop} ({stage})'),
+            ThresholdUpdate(metric='air_humidity', min=55.0, max=78.0, reason=f'Balanced humidity for {crop}'),
+            ThresholdUpdate(metric='soil_moisture', min=50.0, max=75.0, reason=f'Root-zone moisture for {crop}'),
+            ThresholdUpdate(metric='soil_temperature', min=20.0, max=28.0, reason=f'Root temperature for {crop}'),
+            ThresholdUpdate(metric='light_lux', min=12000.0, max=35000.0, reason=f'Photosynthetic light for {crop}'),
+            ThresholdUpdate(metric='ph', min=5.8, max=6.8, reason=f'Nutrient uptake pH for {crop}'),
+            ThresholdUpdate(metric='ec', min=1.5, max=2.8, reason=f'Nutrient EC for {crop}'),
         ]
     else:
         base = STAGE_DEFAULT_THRESHOLDS.get(stage) or STAGE_DEFAULT_THRESHOLDS['vegetative']
         fallback_list = [ThresholdUpdate(**t) for t in base] + [
-            ThresholdUpdate(metric='soil_temperature', min=18.0, max=25.0, reason=f'Nhiệt độ vùng rễ mát cho {crop or "xà lách"}'),
-            ThresholdUpdate(metric='light_lux', min=10000.0, max=25000.0, reason=f'Cường độ sáng chuẩn cho {crop or "xà lách"}'),
-            ThresholdUpdate(metric='ph', min=5.8, max=6.5, reason=f'pH chuẩn cho {crop or "xà lách"}'),
-            ThresholdUpdate(metric='ec', min=1.2, max=2.0, reason=f'EC chuẩn cho {crop or "xà lách"}'),
+            ThresholdUpdate(metric='soil_temperature', min=18.0, max=25.0, reason=f'Cool root zone for {crop or "lettuce"}'),
+            ThresholdUpdate(metric='light_lux', min=10000.0, max=25000.0, reason=f'Target light intensity for {crop or "lettuce"}'),
+            ThresholdUpdate(metric='ph', min=5.8, max=6.5, reason=f'Optimal pH for {crop or "lettuce"}'),
+            ThresholdUpdate(metric='ec', min=1.2, max=2.0, reason=f'Optimal EC for {crop or "lettuce"}'),
         ]
-    summary = f'Đã tối ưu bộ ngưỡng chuẩn nông học cho cây {crop or "xà lách"} (giai đoạn {stage}).'
+    summary = f'Optimized agronomy thresholds for {crop or "lettuce"} ({stage} stage).'
     return fallback_list, summary, True
 
 
@@ -393,28 +393,28 @@ def _deterministic_sim_fallback(
         health_delta = 2
         growth_delta_cm = 0.8
         narrative = (
-            f'Ngày {day}: Môi trường duy trì ổn định ({in_range_pct:.0f}% trong ngưỡng), '
-            'cây sinh trưởng khỏe và tăng trưởng tốt.'
+            f'Day {day}: Environment remained stable ({in_range_pct:.0f}% within range); '
+            'steady and healthy plant growth.'
         )
     else:
         health_delta = -5
         growth_delta_cm = 0.1
         issues = []
         if heat_shock:
-            issues.append('sốc nhiệt')
+            issues.append('heat stress')
         if dry_soil:
-            issues.append('khô đất')
+            issues.append('dry soil')
         if not issues:
-            issues.append('dao động ngoài ngưỡng')
+            issues.append('out-of-range fluctuations')
         narrative = (
-            f'Ngày {day}: Cây gặp stress nhẹ do {", ".join(issues)} '
-            f'(chỉ {in_range_pct:.0f}% thời gian đạt ngưỡng), tốc độ phát triển chậm lại.'
+            f'Day {day}: Mild stress from {", ".join(issues)} '
+            f'({in_range_pct:.0f}% within range); growth rate slowed.'
         )
 
     recs: list[ThresholdUpdate] = []
     if next_stage != prev_stage or day == 1:
         recs = [ThresholdUpdate(**t) for t in STAGE_DEFAULT_THRESHOLDS.get(next_stage, [])]
-        narrative += f' Chuyển giai đoạn {prev_stage} → {next_stage}, cập nhật ngưỡng tối ưu.'
+        narrative += f' Transitioned {prev_stage} → {next_stage} and updated thresholds.'
 
     return SimStepOutput(
         growth_delta_cm=growth_delta_cm,
@@ -440,19 +440,19 @@ def evaluate_sim_day_with_llm(
 ) -> tuple[SimStepOutput, bool]:
     """Evaluate one simulated day via Gemini, falling back to deterministic Python rules."""
     sys_prompt = (
-        'Bạn là chuyên gia nông học mô phỏng sinh trưởng cây trồng trong nhà kính. '
-        'Đánh giá 1 ngày ảo dựa trên số liệu môi trường và trả về JSON đúng schema. '
-        'Quy tắc giai đoạn cho xà lách (30 ngày): ngày 1-11 là seedling, ngày 12-24 là vegetative, ngày >=25 là harvest. '
-        'Chỉ trả recommended_thresholds khi giai đoạn thay đổi hoặc cần điều chỉnh ngưỡng rõ rệt. '
-        'daily_narrative viết bằng tiếng Việt, ngắn gọn 1-2 câu.'
+        'You are a greenhouse crop growth simulation agronomist. '
+        'Evaluate 1 simulated day from environmental metrics and return JSON matching the schema. '
+        'Stage rules (30-day cycle): days 1-11 seedling, days 12-24 vegetative, days >=25 harvest. '
+        'Only return recommended_thresholds when the stage changes or thresholds clearly need adjustment. '
+        'Write daily_narrative in concise English (1-2 sentences).'
     )
     user_prompt = (
-        f'Cây trồng: {crop or "Xà lách (lettuce)"}\n'
-        f'Ngày mô phỏng: {day}/30 | Giai đoạn trước đó: {prev_stage}\n'
-        f'Chiều cao hiện tại: {height_cm:.1f} cm | Điểm sức khỏe: {health_score}/100\n'
-        f'Tỷ lệ thời gian trong ngưỡng: {in_range_pct:.1f}%\n'
-        f'Sốc nhiệt: {heat_shock} | Khô đất: {dry_soil}\n'
-        f'Trung bình ngày: temp={avg_temp}°C, humidity={avg_humidity}%, soil_moisture={avg_soil_moisture}%'
+        f'Crop: {crop or "lettuce"}\n'
+        f'Simulation day: {day}/30 | Previous stage: {prev_stage}\n'
+        f'Current height: {height_cm:.1f} cm | Health score: {health_score}/100\n'
+        f'In-range percentage: {in_range_pct:.1f}%\n'
+        f'Heat shock: {heat_shock} | Dry soil: {dry_soil}\n'
+        f'Daily averages: temp={avg_temp}°C, humidity={avg_humidity}%, soil_moisture={avg_soil_moisture}%'
     )
     try:
         result = _call_gemini_json(user_prompt, SimStepOutput, sys_prompt, temperature=0.25)
@@ -470,7 +470,7 @@ def _sensor_discovery_fallback(raw_key: str) -> SensorDiscoveryOutput:
     known = {
         'co2_ppm': SensorDiscoveryOutput(
             metric_key='co2_ppm',
-            display_name='Nồng độ CO₂',
+            display_name='CO₂ concentration',
             unit='ppm',
             category='gas',
             icon='wind',
@@ -480,7 +480,7 @@ def _sensor_discovery_fallback(raw_key: str) -> SensorDiscoveryOutput:
         ),
         'bh1750_lx': SensorDiscoveryOutput(
             metric_key='bh1750_lx',
-            display_name='Cường độ ánh sáng',
+            display_name='Light intensity',
             unit='lux',
             category='light',
             icon='sun',
@@ -510,10 +510,10 @@ def discover_sensor_with_llm(
 ) -> tuple[SensorDiscoveryOutput, bool]:
     """Identify an unknown sensor key via Gemini once, with safe fallback."""
     sys_prompt = (
-        'Bạn là kỹ sư IoT nông nghiệp. Dựa vào raw_key cảm biến, sample_value và loại cây trồng, '
-        'hãy suy đoán ý nghĩa cảm biến, đơn vị chuẩn, tên hiển thị tiếng Việt, icon (sun, droplet, thermometer, wind, zap, activity), '
-        'ngưỡng default_min/default_max phù hợp cho cây trồng, và mapped_actuator (fan, pump, mist, grow_light hoặc null). '
-        'Nếu key hoàn toàn vô nghĩa, vẫn giữ metric_key=raw_key, display_name="Sensor <raw_key>", unit="", default_min=null, default_max=null.'
+        'You are an agricultural IoT engineer. Given a sensor raw_key, sample_value, and crop, '
+        'infer the sensor meaning, standard unit, concise English display_name, icon (sun, droplet, thermometer, wind, zap, activity), '
+        'suitable default_min/default_max thresholds for the crop, and mapped_actuator (fan, pump, mist, grow_light, or null). '
+        'If the key is meaningless, keep metric_key=raw_key, display_name="Sensor <raw_key>", unit="", default_min=null, default_max=null.'
     )
     user_prompt = (
         f'raw_key: {raw_key}\n'

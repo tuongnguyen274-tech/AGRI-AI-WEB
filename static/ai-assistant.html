@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>AI Farming Assistant | AGRI-AI</title>
-  <link rel="stylesheet" href="/styles.css?v=0.13.4">
+  <link rel="stylesheet" href="/styles.css?v=0.13.7">
   <script defer src="/js/common.js?v=20261207-bell-removed-3"></script>
-  <script defer src="/js/workspace.js?v=0.13.4"></script>
+  <script defer src="/js/workspace.js?v=0.13.7"></script>
 </head>
 <body data-workspace="ai-assistant">
   <div id="site-header"></div>
@@ -40,34 +40,30 @@
       <span class="date-note">Last 30 days · Vietnam time (UTC+7)</span>
     </section>
 
-    <div class="workspace-disclaimer">
-      Trợ lý AI (Gemini) phân tích cảm biến, VPD, cảnh báo và nhật ký sinh trưởng. Mọi thao tác thiết bị đều cần bạn bấm xác nhận trước khi gửi lệnh.
-    </div>
-
     <section class="analytics-dual">
       <div class="card">
-        <h3>Hỏi trợ lý vận hành nhà kính</h3>
+        <h3>Ask Farming Assistant</h3>
         <div id="chat-history" class="workspace-chat" aria-live="polite"></div>
 
-        <div class="quick-prompts" aria-label="Câu hỏi gợi ý nhanh">
-          <button type="button" class="quick-prompt-btn" data-quick-prompt="Đánh giá tổng quan tình trạng nhà kính và VPD hôm nay.">📊 Tổng quan hôm nay</button>
-          <button type="button" class="quick-prompt-btn" data-quick-prompt="Giải thích các cảnh báo đang mở và hướng dẫn cách xử lý ưu tiên.">⚠️ Xử lý cảnh báo</button>
-          <button type="button" class="quick-prompt-btn" data-quick-prompt="Kiểm tra tiến độ sinh trưởng và sức khỏe của vụ trồng hiện tại.">🌱 Tiến độ sinh trưởng</button>
-          <button type="button" class="quick-prompt-btn" data-quick-prompt="Với dữ liệu hiện tại, tôi có cần điều chỉnh quạt, bơm hay dinh dưỡng không?">💧 Gợi ý tưới &amp; thiết bị</button>
-          <button type="button" class="quick-prompt-btn" data-quick-prompt="Cây xà lách vừa sang giai đoạn cây con, hãy chỉnh lại ngưỡng nhiệt độ 20-25 độ C và bật ổn định tự động.">🎯 AI tự chỉnh ngưỡng &amp; Auto-Pilot</button>
+        <div class="quick-prompts" aria-label="Quick prompts">
+          <button type="button" class="quick-prompt-btn" data-quick-prompt="Assess today's overall greenhouse status and VPD.">📊 Today's overview</button>
+          <button type="button" class="quick-prompt-btn" data-quick-prompt="Explain any active alerts and recommend priority actions.">⚠️ Active alerts</button>
+          <button type="button" class="quick-prompt-btn" data-quick-prompt="Review the growth progress and health of the current crop.">🌱 Growth progress</button>
+          <button type="button" class="quick-prompt-btn" data-quick-prompt="Based on current readings, should I adjust fans, irrigation, or nutrients?">💧 Irrigation &amp; devices</button>
+          <button type="button" class="quick-prompt-btn" data-quick-prompt="Update temperature thresholds to 20-25°C for seedling lettuce and enable Auto-Pilot.">🎯 AI Adapt Thresholds &amp; Auto-Pilot</button>
         </div>
 
         <form id="chat-form" class="workspace-chat-form">
-          <label for="chat-question">Câu hỏi</label>
-          <textarea id="chat-question" rows="3" placeholder="Ví dụ: Nhiệt độ và VPD hôm nay có phù hợp cho xà lách không?" required></textarea>
-          <button type="submit" class="primary">Gửi câu hỏi</button>
+          <label for="chat-question">Question</label>
+          <textarea id="chat-question" rows="3" placeholder="e.g. Are today's temperature and VPD optimal for lettuce?" required></textarea>
+          <button type="submit" class="primary">Send</button>
         </form>
       </div>
 
       <div class="card">
-        <h3>Ngữ cảnh cảm biến hiện tại</h3>
+        <h3>Current sensor context</h3>
         <div id="assistant-context"></div>
-        <button id="chat-clear" type="button" class="secondary" style="margin-top:12px">Xóa lịch sử chat</button>
+        <button id="chat-clear" type="button" class="secondary" style="margin-top:12px">Clear chat</button>
       </div>
     </section>
   </main>

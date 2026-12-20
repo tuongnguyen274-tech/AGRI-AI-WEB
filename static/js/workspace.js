@@ -280,7 +280,7 @@ function formatAssistantMarkdown(text) {
 
       const body = document.createElement('div');
       if (role === 'You') {
-        body.textContent = `Bạn: ${text}`;
+        body.textContent = `You: ${text}`;
       } else {
         body.innerHTML = formatAssistantMarkdown(text);
       }
@@ -292,18 +292,18 @@ function formatAssistantMarkdown(text) {
         const locLabel = (targetZone && targetPlot) ? ` [${escape(targetZone)} / ${escape(targetPlot)}]` : '';
         const lines = [];
         if (Array.isArray(thresholdUpdates) && thresholdUpdates.length) {
-          lines.push(`<strong>✨ AI Updated Threshold${locLabel} (Đã qua Hard Safety Bounds):</strong>`);
+          lines.push(`<strong>✨ AI Updated Thresholds${locLabel}:</strong>`);
           for (const t of thresholdUpdates) {
             const tLoc = (t.zone_id && t.plot_id) ? ` (${escape(t.zone_id)}/${escape(t.plot_id)})` : '';
-            lines.push(`• <code>${escape(t.metric)}</code>${tLoc}: <strong>${escape(t.min)} – ${escape(t.max)}</strong> (${escape(t.reason || '')})`);
+            lines.push(`• <code>${escape(t.metric)}</code>${tLoc}: <strong>${escape(t.min)} – ${escape(t.max)}</strong>${t.reason ? ` (${escape(t.reason)})` : ''}`);
           }
         }
         if (autoStabilize) {
-          lines.push(`<div><strong>🤖 Auto-Pilot Hysteresis${locLabel}:</strong> Đã tự động kích hoạt chế độ ổn định môi trường!</div>`);
+          lines.push(`<div><strong>🤖 Auto-Pilot${locLabel}:</strong> Enabled</div>`);
         }
         if (targetZone && targetPlot) {
           const qp = new URLSearchParams({ zone_id: targetZone, plot_id: targetPlot }).toString();
-          lines.push(`<div style="margin-top:6px"><a href="/greenhouses/${greenhouseId}/growth-simulation?${qp}" style="font-weight:700;color:#1f5e05;text-decoration:underline">👉 Mở Trung tâm Mô phỏng tại ${escape(targetZone)} / ${escape(targetPlot)} →</a></div>`);
+          lines.push(`<div style="margin-top:6px"><a href="/greenhouses/${greenhouseId}/growth-simulation?${qp}" style="font-weight:700;color:#1f5e05;text-decoration:underline">Open Growth Simulator (${escape(targetZone)} / ${escape(targetPlot)}) →</a></div>`);
         }
         thrBox.innerHTML = lines.join('<br>');
         box.append(thrBox);
@@ -321,27 +321,27 @@ function formatAssistantMarkdown(text) {
           if (item.reason) btn.title = item.reason;
 
           btn.addEventListener('click', async () => {
-            const ok = window.confirm(`Xác nhận gửi lệnh "${item.action}" tới "${item.label}"?`);
+            const ok = window.confirm(`Send command "${item.action}" to "${item.label}"?`);
             if (!ok) return;
             btn.disabled = true;
-            btn.textContent = 'Đang gửi lệnh...';
+            btn.textContent = 'Sending…';
             try {
               if (item.target_type === 'virtual') {
                 await Agri.api(`/greenhouses/${greenhouseId}/virtual-devices/${item.virtual_kind}/actions`, {
                   method: 'POST',
                   body: JSON.stringify({ action: item.action })
                 });
-                btn.textContent = `✓ Đã cập nhật giả lập: ${item.action}`;
+                btn.textContent = `✓ Simulated: ${item.action}`;
               } else {
                 const res = await Agri.api(`/greenhouses/${greenhouseId}/actuators/${item.actuator_id}/commands`, {
                   method: 'POST',
                   body: JSON.stringify({ action: item.action })
                 });
-                btn.textContent = `✓ Đã xếp hàng lệnh (${res.status})`;
+                btn.textContent = `✓ Queued (${res.status})`;
               }
             } catch (err) {
               btn.disabled = false;
-              btn.textContent = `✗ Lỗi: ${err.message}`;
+              btn.textContent = `✗ Error: ${err.message}`;
             }
           });
           actionWrap.append(btn);
@@ -366,7 +366,7 @@ function formatAssistantMarkdown(text) {
 
       input.value = '';
       submitBtn.disabled = true;
-      const loadingBox = addMessage('Assistant', 'Đang phân tích dữ liệu nhà kính...');
+      const loadingBox = addMessage('Assistant', 'Analyzing greenhouse data…');
 
       try {
         const result = await Agri.api(`/greenhouses/${greenhouseId}/assistant/chat`, {
@@ -395,7 +395,7 @@ function formatAssistantMarkdown(text) {
         savedMessages.push({ role: 'model', text: result.answer, actions, thresholdUpdates, autoStabilize, targetZone, targetPlot });
         saveChatState();
       } catch (error) {
-        loadingBox.textContent = `Assistant (Lỗi): ${error.message}`;
+        loadingBox.textContent = `Assistant (Error): ${error.message}`;
       } finally {
         submitBtn.disabled = false;
         messages.scrollTop = messages.scrollHeight;
@@ -419,7 +419,7 @@ function formatAssistantMarkdown(text) {
       saveChatState(); // Làm mới mốc thời gian hoạt động
     } else {
       addMessage('Assistant',
-        'Xin chào! Tôi là **AGRI-AI Assistant**. Bạn có thể chọn câu hỏi gợi ý bên dưới hoặc hỏi trực tiếp về cảm biến, VPD, cảnh báo và điều khiển thiết bị.');
+        'Hello! I am **AGRI-AI Assistant**. Choose a quick prompt below or ask directly about sensors, VPD, alerts, thresholds, and device control.');
     }
 
     // Cập nhật mốc thời gian khi người dùng rời trang/tắt tab để bắt đầu tính thời gian nghỉ
@@ -447,7 +447,7 @@ function formatAssistantMarkdown(text) {
       savedMessages = [];
       localStorage.removeItem(chatStorageKey);
       messages.replaceChildren();
-      addMessage('Assistant', 'Đã xóa lịch sử trò chuyện.');
+      addMessage('Assistant', 'Chat history cleared.');
     };
 
     // Nhận ngữ cảnh khi bấm "✨ Hỏi AI" từ trang Alerts hoặc Popup Plot

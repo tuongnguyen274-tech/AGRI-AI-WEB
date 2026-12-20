@@ -224,6 +224,26 @@ class FullThreePersonSystemTest(unittest.TestCase):
         settings_html = (root / 'static' / 'settings.html').read_text(encoding='utf-8')
         self.assertIn('threshold-ai-adapt', settings_html)
 
+        # Verify all UI HTML templates & UI scripts are 100% English (no Vietnamese UI text)
+        import re
+        vi_re = re.compile(r'[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđĐ]')
+        for rel in (
+            'static/greenhouse.html',
+            'static/growth-simulation.html',
+            'static/monitoring.html',
+            'static/settings.html',
+            'static/operations.html',
+            'static/ai-assistant.html',
+            'static/js/ai_sim_ui.js',
+            'static/js/edge_vision_ui.js',
+            'static/js/greenhouse.js',
+            'static/js/operations_ui.js',
+            'static/js/gateway_ui.js',
+            'static/js/health_ui.js',
+        ):
+            txt = (root / rel).read_text(encoding='utf-8')
+            self.assertIsNone(vi_re.search(txt), f'Found non-English UI text in {rel}')
+
     def test_simulator_zone_plot_isolation_for_growth_and_sensors(self):
         with patch.dict(os.environ, {'GEMINI_API_KEY': ''}):
             # Step growth ONLY on zone-1 / plot-2 (Lettuce)

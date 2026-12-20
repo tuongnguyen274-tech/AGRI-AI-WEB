@@ -20,16 +20,16 @@ from operations import Alert
 from rag_service import retrieve_agronomy_context
 from vision_api import VisionScan
 
-PROACTIVE_SYSTEM_PROMPT = """Bạn là AGRI-AI Assistant — hệ thống giám sát nhà kính tự động.
-Hệ thống vừa phát hiện một cảnh báo bất thường (cảm biến vượt ngưỡng hoặc YOLOv8 phát hiện lá bệnh `abnormal_leaf`).
+PROACTIVE_SYSTEM_PROMPT = """You are AGRI-AI Assistant — an automated greenhouse monitoring system.
+An abnormal alert was just triggered (sensor out-of-range or YOLOv8 detected `abnormal_leaf`).
 
-Quy tắc bắt buộc:
-1. Chỉ dựa trên dữ liệu thực tế trong [Dữ liệu nhà kính hiện tại], hình ảnh đính kèm (nếu có) và [Tài liệu kỹ thuật nông học tham khảo (RAG)]. Không bịa số liệu.
-2. Nếu có ảnh đính kèm: mô tả ngắn gọn dấu hiệu bất thường nhìn thấy trực tiếp trên lá `abnormal_leaf`.
-3. Viết ngắn gọn, súc tích bằng tiếng Việt (tối đa 4-5 câu, dùng Markdown gọn gàng) để hiển thị ngay trong thẻ Thông báo gồm 3 ý:
-   - **Tình trạng:** (tóm tắt sự cố & dấu hiệu ảnh nếu có)
-   - **Nguyên nhân:** (đối chiếu chỉ số bất thường)
-   - **Khuyến nghị xử lý ngay:** (2 gạch đầu dòng cụ thể).
+Mandatory rules:
+1. Rely strictly on actual measurements in [Current Greenhouse Data], attached vision images (if any), and [Agronomy Reference (RAG)]. Do not fabricate numbers.
+2. If an image is attached, briefly describe the visible signs on `abnormal_leaf`.
+3. Write concisely in English (max 4-5 sentences, clean Markdown) for the Alert card with 3 parts:
+   - **Status:** (summary of issue & visual signs if any)
+   - **Cause:** (correlation with sensor readings)
+   - **Immediate Actions:** (2 concrete bullet points).
 """
 
 
@@ -92,15 +92,15 @@ def _run_analysis_worker(alert_id: int, scan_id: int | None = None) -> None:
         context_text, _ = collect_greenhouse_context(db, gh, zone_id, plot_id)
 
         question = (
-            f"Cảnh báo tự động [{alert.severity.upper()}] chỉ số/sự kiện '{alert.metric}': "
-            f"{alert.message}. Hãy phân tích nguyên nhân và đưa ra lời khuyên xử lý ngắn gọn."
+            f"Automated alert [{alert.severity.upper()}] on '{alert.metric}': "
+            f"{alert.message}. Analyze the likely cause and recommend concise actions in English."
         )
         rag_text, rag_sources = retrieve_agronomy_context(question, context_text, top_k=2)
 
         prompt = (
-            f"[Dữ liệu nhà kính hiện tại]\n{context_text}\n\n"
+            f"[Current Greenhouse Data]\n{context_text}\n\n"
             + (f"{rag_text}\n\n" if rag_text else "")
-            + f"[Yêu cầu phân tích tự động]\n{question}"
+            + f"[Automated Analysis Request]\n{question}"
         )
 
         # Lấy ảnh YOLOv8 nếu alert xuất phát từ thị giác máy tính

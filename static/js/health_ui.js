@@ -175,32 +175,32 @@ async function startPlantHealth(user) {
     const container = get('vision-result');
     if (!container) return;
     if (!scan) {
-      container.innerHTML = '<p class="muted">Chưa có ảnh nào được phân tích cho nhà kính này.</p>';
+      container.innerHTML = '<p class="muted">No images have been analyzed for this greenhouse yet.</p>';
       return;
     }
     const counts = Object.entries(scan.summary_counts || {})
       .map(([label, qty]) => `<span class="chip">${safe(label)}: ${qty}</span>`)
-      .join('') || '<span class="muted">Không phát hiện đối tượng nào</span>';
+      .join('') || '<span class="muted">No objects detected</span>';
 
     const summaryText = Object.entries(scan.summary_counts || {})
       .map(([label, qty]) => `${label} (${qty})`)
-      .join(', ') || 'không phát hiện bất thường';
+      .join(', ') || 'no abnormalities detected';
 
     const askHref = `/greenhouses/${greenhouseId}/ai-assistant?` + new URLSearchParams({
       scope: scan.plot_id ? 'plot' : (scan.zone_id ? 'zone' : 'greenhouse'),
       zone_id: scan.zone_id || '',
       plot_id: scan.plot_id || '',
-      prompt: `Phân tích kết quả quét ảnh YOLOv8 mới nhất (${summaryText}) kết hợp với cảm biến hiện tại và đề xuất hướng xử lý.`
+      prompt: `Analyze the latest YOLOv8 scan (${summaryText}) alongside current sensor readings and recommend actions.`
     }).toString();
 
     container.innerHTML = `
       <div style="margin-top:12px">
         <div style="margin-bottom:8px">${counts}</div>
-        <p class="muted">Location: <strong>${safe(scan.zone_id || "Unassigned")}${scan.plot_id ? " / " + safe(scan.plot_id) : ""}</strong> · Quét lúc: ${safe(displayDate(scan.created_at))} · Tổng phát hiện: <strong>${scan.total_detections}</strong></p>
+        <p class="muted">Location: <strong>${safe(scan.zone_id || "Unassigned")}${scan.plot_id ? " / " + safe(scan.plot_id) : ""}</strong> · Scanned: ${safe(displayDate(scan.created_at))} · Detections: <strong>${scan.total_detections}</strong></p>
         ${scan.annotated_image_data_url
           ? `<img src="${scan.annotated_image_data_url}" alt="YOLOv8 detection" style="max-width:100%;max-height:420px;border-radius:12px;border:1px solid #d9e7d0;display:block;margin:10px 0">`
           : ''}
-        <a class="primary action-link" href="${askHref}">✨ Hỏi AI phân tích ảnh này</a>
+        <a class="primary action-link" href="${askHref}">✨ Ask AI to analyze this scan</a>
       </div>
     `;
   }
@@ -216,15 +216,15 @@ async function startPlantHealth(user) {
     try {
       const data = await Agri.api(`/greenhouses/${greenhouseId}/vision/latest`);
       if (data.service_status === 'ok') {
-        panel.innerHTML = '<p><strong>YOLOv8 Vision:</strong> <span class="badge">Sẵn sàng (best.pt đã nạp)</span></p>';
+        panel.innerHTML = '<p><strong>YOLOv8 Vision:</strong> <span class="badge">Ready (best.pt loaded)</span></p>';
       } else if (data.service_status === 'missing_model') {
-        panel.innerHTML = '<p><strong>YOLOv8 Vision:</strong> Chưa tìm thấy <code>vision_service/models/best.pt</code>.</p>';
+        panel.innerHTML = '<p><strong>YOLOv8 Vision:</strong> <code>vision_service/models/best.pt</code> not found.</p>';
       } else {
-        panel.innerHTML = '<p class="muted"><strong>YOLOv8 Vision:</strong> Offline (hãy chạy kèm <code>-f compose.vision.yml</code>).</p>';
+        panel.innerHTML = '<p class="muted"><strong>YOLOv8 Vision:</strong> Offline.</p>';
       }
       renderVisionResult(data.latest);
     } catch (err) {
-      panel.innerHTML = `<p class="muted">Không tải được trạng thái Vision: ${safe(err.message)}</p>`;
+      panel.innerHTML = `<p class="muted">Unable to load Vision status: ${safe(err.message)}</p>`;
     }
 
     await setupVisionLocation();
@@ -234,7 +234,7 @@ async function startPlantHealth(user) {
     const fileNameEl = get('vision-file-name');
     fileInput.addEventListener('change', () => {
       const f = fileInput.files?.[0];
-      if (fileNameEl) fileNameEl.textContent = f ? f.name : 'Chưa chọn tệp (JPG, PNG, WEBP)';
+      if (fileNameEl) fileNameEl.textContent = f ? f.name : 'No file selected';
     });
 
     form.addEventListener('submit', async event => {
@@ -248,7 +248,7 @@ async function startPlantHealth(user) {
       fd.append('plot_id', cameraLocation().plot_id);
 
       submitBtn.disabled = true;
-      statusEl.textContent = 'Đang chạy nhận diện YOLOv8...';
+      statusEl.textContent = 'Running YOLOv8 detection…';
       try {
         const response = await fetch(`/api/greenhouses/${greenhouseId}/vision/analyze`, {
           method: 'POST',
@@ -257,12 +257,12 @@ async function startPlantHealth(user) {
           body: fd
         });
         const payload = await response.json().catch(() => ({ detail: 'Server error' }));
-        if (!response.ok) throw new Error(payload.detail || 'Phân tích ảnh thất bại');
+        if (!response.ok) throw new Error(payload.detail || 'Image analysis failed');
         renderVisionResult(payload);
-        statusEl.textContent = `Hoàn tất: phát hiện ${payload.total_detections} đối tượng.`;
+        statusEl.textContent = `Completed: ${payload.total_detections} object(s) detected.`;
         fileInput.value = '';
       } catch (err) {
-        statusEl.textContent = `Lỗi: ${err.message}`;
+        statusEl.textContent = `Error: ${err.message}`;
       } finally {
         submitBtn.disabled = false;
       }

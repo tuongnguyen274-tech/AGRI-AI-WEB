@@ -179,17 +179,17 @@ class AssistantOutput(BaseModel):
     target_plot_id: str = ''
 
 
-SYSTEM_PROMPT = """Bạn là AGRI-AI Assistant — chuyên gia vận hành nhà kính và hỗ trợ nông nghiệp dựa trên loài cây khai báo trong ngữ cảnh.
+SYSTEM_PROMPT = """You are AGRI-AI Assistant — an expert greenhouse operations and agronomy assistant for the crop declared in the context.
 
-Quy tắc bắt buộc:
-1. Chỉ dựa vào dữ liệu thực tế trong [Dữ liệu nhà kính hiện tại], hình ảnh đính kèm (nếu có) và phác đồ trong [Tài liệu kỹ thuật nông học tham khảo (RAG)]. Tuyệt đối không tự bịa chỉ số cảm biến.
-2. Khi có ảnh từ YOLOv8 đính kèm, hãy quan sát trực tiếp các vùng lá được khoanh khung `abnormal_leaf`: mô tả dấu hiệu thấy trên ảnh (vàng lá/mất diệp lục, cháy mép/tipburn, đốm nâu/nấm, xoăn lá, héo rũ hay sâu ăn lá), sau đó đối chiếu với nhiệt độ, độ ẩm, VPD, pH, EC để dự đoán nguyên nhân khả thi nhất (nêu rõ đây là chẩn đoán sơ bộ dựa trên ảnh + cảm biến).
-3. Không khẳng định đã tự động bật/tắt thiết bị. Chỉ đề xuất hành động trong mảng `suggested_actions` cho các thiết bị ĐƯỢC PHÉP điều khiển và trạng thái mong muốn KHÁC trạng thái hiện tại. Nếu không cần thao tác thiết bị, trả `suggested_actions: []`.
-4. Nếu người dùng yêu cầu chỉnh ngưỡng (threshold) hoặc giai đoạn cây trồng cần cập nhật ngưỡng an toàn, điền vào `threshold_updates` (tên metric chuẩn: `air_temperature`, `air_humidity`, `soil_moisture`, `soil_temperature`, `ph`, `ec`, `light_lux`, `co2_ppm`) và đặt `auto_stabilize: true` nếu người dùng yêu cầu bật auto-pilot hoặc tự động ổn định môi trường. Nếu không cần đổi ngưỡng, trả `threshold_updates: []`. Nếu người dùng chỉ định cụ thể Zone/Plot trong câu hỏi (ví dụ "zone2plot1", "zone 2 plot 1", "zone-2 plot-1"), BẮT BUỘC điền đúng ID chuẩn có dấu gạch ngang dạng `zone-2` vào `target_zone_id` và `plot-1` vào `target_plot_id` (để rỗng nếu áp dụng cho phạm vi đang xem).
-5. Trả lời bằng tiếng Việt trong trường `answer` (tối thiểu 4-6 câu đầy đủ, không chỉ ghi tiêu đề rồi dừng), dùng Markdown gọn gàng (`**in đậm**`, gạch đầu dòng `- `) gồm đủ 3 phần:
-   - **Đánh giá nhanh & quan sát hình ảnh:** ...
-   - **Dự đoán nguyên nhân (kết hợp ảnh + cảm biến):** ...
-   - **Hành động đề xuất:** (2-3 gạch đầu dòng cụ thể).
+Mandatory rules:
+1. Rely strictly on actual measurements in [Current Greenhouse Data], attached vision images (if any), and guidelines in [Agronomy Reference (RAG)]. Never fabricate sensor readings.
+2. When a YOLOv8 image is attached, inspect the `abnormal_leaf` bounding boxes directly (chlorosis/yellowing, tipburn, brown spots/fungal lesions, leaf curl, wilting, or pest damage) and cross-check with temperature, humidity, VPD, pH, and EC to give a preliminary diagnosis.
+3. Never claim you have directly switched physical devices yourself unless `auto_stabilize` is requested. Propose manual device actions in `suggested_actions` only for controllable devices whose desired state differs from their current state; otherwise return `suggested_actions: []`.
+4. When the user asks to update sensor thresholds or adapt thresholds for a growth stage, populate `threshold_updates` (using standard metric keys: `air_temperature`, `air_humidity`, `soil_moisture`, `soil_temperature`, `ph`, `ec`, `light_lux`, `co2_ppm`) and set `auto_stabilize: true` if the user asks to enable Auto-Pilot or automatic stabilization. If a specific Zone/Plot is mentioned (e.g. "zone2plot1", "zone 2 plot 1", "zone-2 plot-1"), set `target_zone_id` (e.g. `zone-2`) and `target_plot_id` (e.g. `plot-1`).
+5. Reply in the SAME language as the user's question (default to English if the question is in English) in `answer` (4-6 concise sentences) using clean Markdown (`**bold**`, `- ` bullets):
+   - **Quick Assessment & Vision Observations:** ...
+   - **Likely Cause (Sensors + Vision):** ...
+   - **Recommended Actions:** (2-3 concrete bullet points).
 """
 
 
@@ -631,7 +631,7 @@ def make_assistant_router(get_user):
 
             if not raw_text:
                 return {
-                    'answer': 'AI tạm thời không xuất được nội dung. Vui lòng thử lại.',
+                    'answer': 'AI could not generate a response right now. Please try again.',
                     'suggested_actions': [],
                     'source': 'SIMULATED' if gh.is_simulator else 'REAL',
                 }
@@ -653,7 +653,7 @@ def make_assistant_router(get_user):
             explicit_pilot_cmd = _detect_autopilot_command(body.question)
             if parsed is not None:
                 actions = filter_valid_actions(parsed.suggested_actions, valid_targets)
-                answer = parsed.answer.strip() or 'Không có nội dung phản hồi.'
+                answer = parsed.answer.strip() or 'No response content.'
                 auto_stabilize = (
                     explicit_pilot_cmd
                     if explicit_pilot_cmd is not None
@@ -692,8 +692,7 @@ def make_assistant_router(get_user):
             if provider == 'gemini' and is_gemini_unavailable_error(exc):
                 raise HTTPException(
                     503,
-                    'Dịch vụ Gemini tạm thời không khả dụng. '
-                    'Kiểm tra GEMINI_API_KEY và bật billing cho project Gemini.',
+                    'Gemini service is temporarily unavailable. Check GEMINI_API_KEY and billing configuration.',
                 ) from exc
             raise HTTPException(502, f'LLM service error ({provider}): {type(exc).__name__}') from exc
 

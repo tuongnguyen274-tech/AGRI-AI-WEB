@@ -143,7 +143,7 @@ Agri.ready.then(async user => {
     vHost.innerHTML = `
       <section class="card">
         <h3>Try device controls</h3>
-        <p class="muted">These are virtual demo devices. Auto-Pilot above also switches these devices ON/OFF automatically via Hysteresis.</p>
+        <p class="muted">These are virtual demo devices.</p>
         <div class="virtual-device-grid">
           ${result.devices.map(device => `
             <article class="virtual-device-card">
@@ -207,8 +207,8 @@ Agri.ready.then(async user => {
     try {
       const live = await Agri.api(`/greenhouses/${id}/sensors/live`);
       badge.textContent = live.auto_pilot_enabled
-        ? '🤖 Auto-Pilot Hệ thống: ĐANG BẬT (Điều khiển tại trang Overview)'
-        : '⚪ Auto-Pilot Hệ thống: TẮT (Bật tại trang Overview)';
+        ? '🤖 Auto-Pilot: ON'
+        : '⚪ Auto-Pilot: OFF';
       badge.style.background = live.auto_pilot_enabled ? '#dff7c8' : '#eef1eb';
       badge.style.color = live.auto_pilot_enabled ? '#245805' : '#56694a';
       if (logBox) {
@@ -243,15 +243,14 @@ Agri.ready.then(async user => {
       const autoPilotStatusBanner = `
         <section class="card" style="margin-bottom:14px;padding:12px 16px">
           <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px">
-            <span id="ops-autopilot-badge" class="badge">Đang tải trạng thái Auto-Pilot…</span>
-            <a class="textbtn" href="/greenhouses/${id}">← Bật/tắt Auto-Pilot &amp; AI Adapt Threshold tại trang Overview</a>
+            <span id="ops-autopilot-badge" class="badge">Auto-Pilot: —</span>
+            <a class="textbtn" href="/greenhouses/${id}">Overview →</a>
           </div>
           <div id="ops-autopilot-logs" style="margin-top:6px"></div>
         </section>
       `;
       if(!gh.is_simulator){
         root.innerHTML = autoPilotStatusBanner + `<section class="card"><h3>Registered actuators</h3>
-          <p class="muted">Tích chọn <strong>Explicitly authorize this actuator</strong> để cho phép Auto-Pilot gửi lệnh điều khiển thiết bị thật qua MQTT.</p>
           <div id="actuator-list"></div></section><details class="card farmer-advanced"><summary>Register new hardware (advanced)</summary>
           <form id="actuator-form" class="operation-actions"><label>Device <select id="paired-device"></select></label>
           <label>Type <select id="actuator-kind"><option value="fan">Fan</option><option value="pump">Pump</option><option value="light">Light</option><option value="roof">Roof/window</option></select></label>

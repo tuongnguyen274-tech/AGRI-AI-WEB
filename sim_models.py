@@ -213,6 +213,20 @@ def ensure_sim_zone_plot_schema(engine: Engine) -> None:
                     text(f"ALTER TABLE {tbl} ADD COLUMN plot_id VARCHAR(80) NOT NULL DEFAULT ''")
                 )
 
+        if 'sensor_registry' in tables:
+            conn.execute(
+                text(
+                    "UPDATE sensor_registry SET display_name = 'CO₂ concentration' "
+                    "WHERE metric_key = 'co2_ppm' AND display_name LIKE 'N%CO%'"
+                )
+            )
+            conn.execute(
+                text(
+                    "UPDATE sensor_registry SET display_name = 'Light intensity' "
+                    "WHERE metric_key = 'bh1750_lx' AND display_name LIKE 'C%s%ng'"
+                )
+            )
+
         if is_pg:
             if 'simulation_states' in tables:
                 # Drop legacy single-greenhouse unique constraint/index if present

@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Plant Growth | AGRI-AI</title>
-  <link rel="stylesheet" href="/styles.css?v=0.13.6">
+  <link rel="stylesheet" href="/styles.css?v=0.13.7">
   <script defer src="/js/common.js?v=20261207-bell-removed-3"></script>
   <script defer src="/js/growth.js?v=0.11.9"></script>
-  <script defer src="/js/ai_sim_ui.js?v=0.13.6"></script>
+  <script defer src="/js/ai_sim_ui.js?v=0.13.7"></script>
 </head>
 <body>
   <div id="site-header"></div>
@@ -24,17 +24,13 @@
 
     <section class="card ai-sim-hub" id="ai-sim-hub">
       <div class="ai-sim-top">
-        <div>
-          <div class="kicker">DISCRETE GROWTH SIMULATOR · AUTO-DISCOVERY</div>
-          <h3 style="margin:4px 0">🌱 Mô phỏng Sinh trưởng 30 ngày &amp; Gắn cảm biến Plug-and-Play</h3>
-          <p class="muted" style="margin:0">Mô phỏng tăng trưởng qua AI theo từng Zone/Plot. Công tắc Auto-Pilot tổng được bật/tắt duy nhất tại trang <strong>Overview</strong>.</p>
-        </div>
+        <h3 style="margin:4px 0">Growth Simulator &amp; Sensor Discovery</h3>
         <span id="autopilot-mode-text" class="badge">Auto-Pilot: —</span>
       </div>
 
       <div class="custom-sensor-bar" style="margin:12px 0;background:#eef7e3;border:1px solid #c9e2a8;justify-content:space-between">
         <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
-          <strong>📍 Vị trí Mô phỏng &amp; Gắn cảm biến:</strong>
+          <strong>Location:</strong>
           <label style="display:inline-flex;align-items:center;gap:6px;font-weight:600">
             Zone
             <select id="ai-sim-zone" style="padding:6px 10px;border-radius:8px;border:1px solid #b8cfa0;background:#fff"></select>
@@ -44,47 +40,47 @@
             <select id="ai-sim-plot" style="padding:6px 10px;border-radius:8px;border:1px solid #b8cfa0;background:#fff"></select>
           </label>
         </div>
-        <span id="ai-sim-plot-badge" class="badge" style="background:#dff4c5;color:#275208">Đang tải Zone/Plot…</span>
+        <span id="ai-sim-plot-badge" class="badge" style="background:#dff4c5;color:#275208">Loading…</span>
       </div>
 
       <div class="ai-sim-kpis">
-        <div class="ai-kpi-box"><small>Chu kỳ mô phỏng</small><strong id="sim-kpi-day">Ngày 0 / 30</strong></div>
-        <div class="ai-kpi-box"><small>Giai đoạn cây</small><strong id="sim-kpi-stage">🌱 Seedling</strong></div>
-        <div class="ai-kpi-box"><small>Chiều cao ước tính</small><strong id="sim-kpi-height">4.0 cm</strong></div>
-        <div class="ai-kpi-box"><small>Điểm sức khỏe</small><strong id="sim-kpi-health">100 / 100</strong></div>
+        <div class="ai-kpi-box"><small>Simulation day</small><strong id="sim-kpi-day">Day 0 / 30</strong></div>
+        <div class="ai-kpi-box"><small>Growth stage</small><strong id="sim-kpi-stage">🌱 Seedling</strong></div>
+        <div class="ai-kpi-box"><small>Plant height</small><strong id="sim-kpi-height">4.0 cm</strong></div>
+        <div class="ai-kpi-box"><small>Health score</small><strong id="sim-kpi-health">100 / 100</strong></div>
       </div>
 
       <div class="ai-toolbar">
-        <button type="button" class="ai-btn primary-sim" id="btn-sim-next-day">⏭ Next Day (+1 Ngày ảo qua AI)</button>
-        <button type="button" class="ai-btn" id="btn-sim-auto-play">▶ Tự chạy ngày ảo (6s/ngày)</button>
-        <button type="button" class="ai-btn warn-sim" id="btn-fault-heat">🔥 Giả lập trời nóng 35.5°C</button>
-        <button type="button" class="ai-btn warn-sim" id="btn-fault-drought">🏜️ Giả lập đất khô 22%</button>
-        <button type="button" class="ai-btn discover-sim" id="btn-discover-demo">🔌 Cắm cảm biến mới (CO₂ + BH1750 Lux)</button>
-        <button type="button" class="ai-btn" id="btn-sim-reset">↺ Reset mô phỏng</button>
+        <button type="button" class="ai-btn primary-sim" id="btn-sim-next-day">⏭ Next Day</button>
+        <button type="button" class="ai-btn" id="btn-sim-auto-play">▶ Auto-Run</button>
+        <button type="button" class="ai-btn warn-sim" id="btn-fault-heat">🔥 Simulate Heat (35.5°C)</button>
+        <button type="button" class="ai-btn warn-sim" id="btn-fault-drought">🏜️ Simulate Dry Soil (22%)</button>
+        <button type="button" class="ai-btn discover-sim" id="btn-discover-demo">🔌 Add Demo Sensors (CO₂ + Lux)</button>
+        <button type="button" class="ai-btn" id="btn-sim-reset">↺ Reset</button>
       </div>
 
       <form id="custom-sensor-form" class="custom-sensor-bar">
-        <strong>🧪 Test Plug-and-Play cảm biến bất kỳ:</strong>
-        <input type="text" id="custom-sensor-key" placeholder="Mã cảm biến (vd: uv_index, nh3_ppm)" maxlength="60" required>
-        <input type="number" id="custom-sensor-val" placeholder="Giá trị mẫu (vd: 7.5)" step="any" required style="width:165px">
-        <button type="submit" class="ai-btn discover-sim">Gửi gói Telemetry lạ</button>
+        <strong>Add custom sensor:</strong>
+        <input type="text" id="custom-sensor-key" placeholder="Sensor key (e.g. uv_index)" maxlength="60" required>
+        <input type="number" id="custom-sensor-val" placeholder="Value (e.g. 7.5)" step="any" required style="width:165px">
+        <button type="submit" class="ai-btn discover-sim">Send Telemetry</button>
       </form>
 
       <p id="ai-sim-status" class="muted" role="status" aria-live="polite" style="font-weight:600;color:#2f5a12"></p>
 
-      <h4 style="margin:10px 0 6px">⚡ Trạng thái Actuator thời gian thực (Auto-Control Hysteresis)</h4>
+      <h4 style="margin:10px 0 6px">Actuator Status</h4>
       <div id="ai-actuator-strip" class="actuator-strip"></div>
 
-      <h4 style="margin:12px 0 6px">📡 Thẻ cảm biến &amp; Ngưỡng động (Polling 2.5s · Tự động chèn thẻ mới không cần F5)</h4>
+      <h4 style="margin:12px 0 6px">Live Sensors</h4>
       <div id="dyn-sensor-grid" class="dyn-sensor-grid"></div>
 
       <div class="ai-sim-dual">
         <div class="card" style="margin:0">
-          <h4 style="margin-top:0">📈 Biểu đồ tăng trưởng theo ngày ảo (Chiều cao &amp; Sức khỏe)</h4>
+          <h4 style="margin-top:0">Growth Curve</h4>
           <div id="ai-growth-chart"></div>
         </div>
         <div class="card" style="margin:0">
-          <h4 style="margin-top:0">📝 Nhật ký Nông học AI &amp; Log Auto-Control</h4>
+          <h4 style="margin-top:0">Activity Log</h4>
           <div id="ai-log-feed" class="ai-log-feed"></div>
         </div>
       </div>
