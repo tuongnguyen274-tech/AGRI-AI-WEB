@@ -360,6 +360,12 @@ class FullThreePersonSystemTest(unittest.TestCase):
             self.assertTrue(_detect_autopilot_command('bật auto-pilot cho zone2-plot1'))
             db.commit()
 
+            # Verify collect_greenhouse_context works cleanly on Real Greenhouse with IoTDevice + PlotMeasurement!
+            from assistant_api import collect_greenhouse_context
+            ctx_txt, _targets = collect_greenhouse_context(db, rgh, 'zone-A', 'plot-01')
+            self.assertIn('31.5', ctx_txt)
+            self.assertIn('soil_npk', ctx_txt)
+
         # Enable Auto-Pilot on zone-A / plot-01 -> 31.5°C > 24.0°C turns zone-A/plot-01 Fan ON, while zone-1/01 Fan stays OFF!
         r_pilot = self.client.post(
             '/api/sim/autopilot',

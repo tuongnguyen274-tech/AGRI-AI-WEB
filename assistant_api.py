@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from database import Greenhouse, IoTDevice, Plot, SensorQualityEvent, Zone, db_session
+from database import Greenhouse, IoTDevice, Plot, PlotMeasurement, SensorQualityEvent, Zone, db_session
 from dummy_database import DummyLayout, GatewayReading
 from gateway import DailyAverage, METRICS, evaluate, local_day, profile_for
 from growth_tracker import GrowthCheckin, GrowthNote, PlantingBatch
@@ -272,22 +272,22 @@ def collect_greenhouse_context(
                         latest[r.metric] = f"{r.value} {r.unit} ({status})".strip()
                         numeric_latest[r.metric] = r.value
 
-                    q2 = (
-                        select(PlotMeasurement)
-                        .join(Plot, Plot.id == PlotMeasurement.plot_id)
-                        .join(Zone, Zone.id == Plot.zone_id)
-                        .where(Zone.greenhouse_id == gh.id, PlotMeasurement.device_id.in_(devices))
-                    )
-                    if zone_id:
-                        q2 = q2.where(Zone.external_id == zone_id)
-                    if plot_id:
-                        q2 = q2.where(Plot.external_id == plot_id)
-                    for r in db.scalars(q2.order_by(PlotMeasurement.recorded_at.desc()).limit(500)).all():
-                        if r.metric not in latest and r.value is not None:
-                            eff = effective_profile(profiles, overrides, zone_id, plot_id, r.metric)
-                            status = evaluate(r.value, eff)
-                            latest[r.metric] = f"{r.value} {r.unit} ({status})".strip()
-                            numeric_latest[r.metric] = r.value
+            q2 = (
+                select(PlotMeasurement)
+                .join(Plot, Plot.id == PlotMeasurement.plot_id)
+                .join(Zone, Zone.id == Plot.zone_id)
+                .where(Zone.greenhouse_id == gh.id, PlotMeasurement.device_id.in_(devices))
+            )
+            if zone_id:
+                q2 = q2.where(Zone.external_id == zone_id)
+            if plot_id:
+                q2 = q2.where(Plot.external_id == plot_id)
+            for r in db.scalars(q2.order_by(PlotMeasurement.recorded_at.desc()).limit(500)).all():
+                if r.metric not in latest and r.value is not None:
+                    eff = effective_profile(profiles, overrides, zone_id, plot_id, r.metric)
+                    status = evaluate(r.value, eff)
+                    latest[r.metric] = f"{r.value} {r.unit} ({status})".strip()
+                    numeric_latest[r.metric] = r.value
 
     # Bổ sung cảm biến Plug-and-Play (SensorRegistry) theo đúng Zone/Plot đang xem
     reg_q = select(SensorRegistry).where(SensorRegistry.greenhouse_id == gh.id)

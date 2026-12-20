@@ -6,12 +6,12 @@ File này là **cẩm nang cầm tay chỉ việc (step-by-step checklist)** gi�
 
 ## Bước 0: Chuẩn bị & Khởi động Server (Trên Laptop Web Server)
 
-### 0.1. Chạy bộ kiểm thử tự động (1 giây — kiểm tra code không lỗi)
-Mở PowerShell tại thư mục gốc `AGRI-AI-WEB-main` (trên máy bạn, bộ thư viện FastAPI/SQLAlchemy đang nằm ở **Python 3.14**):
+### 0.1. Chạy bộ kiểm thử tự động (chạy thẳng trong Docker — máy nào cũng chạy được không cần cài thêm Python/FastAPI ngoài Windows)
+Sau khi bật Docker (`docker compose up -d --build web`), mở PowerShell tại thư mục dự án và chạy:
 ```powershell
-& "C:\Users\NGUYEN VIET\AppData\Local\Programs\Python\Python314\python.exe" -m unittest tests.test_person2_llm_sim_discovery tests.test_full_3person_ai_system tests.test_edge_vision_ws -v
+docker compose exec web python -m unittest tests.test_telemetry tests.test_person2_llm_sim_discovery tests.test_full_3person_ai_system tests.test_edge_vision_ws -v
 ```
-- **Kết quả mong đợi:** `Ran 12 tests ... OK`.
+- **Kết quả mong đợi:** `Ran 20 tests ... OK`.
 
 ### 0.2. Kiểm tra file `.env`
 Mở file `.env` ở thư mục gốc và đảm bảo có đủ các dòng sau:
