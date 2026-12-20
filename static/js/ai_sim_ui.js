@@ -102,7 +102,6 @@ Agri.ready.then(async function startAiSimHub(user) {
 
   function setControlsEnabled(enabled) {
     for (const id of [
-      'autopilot-toggle',
       'btn-sim-next-day',
       'btn-sim-auto-play',
       'btn-sim-reset'
@@ -375,15 +374,13 @@ Agri.ready.then(async function startAiSimHub(user) {
     if (!hasValidPlot) return;
     try {
       const live = await Agri.api(`/greenhouses/${greenhouseId}/sensors/live?${zpQuery()}`);
-      const toggle = get('autopilot-toggle');
-      if (toggle && document.activeElement !== toggle) {
-        toggle.checked = Boolean(live.auto_pilot_enabled);
-      }
       const modeLabel = get('autopilot-mode-text');
       if (modeLabel) {
         modeLabel.textContent = live.auto_pilot_enabled
-          ? `Auto-Pilot [${live.zone_id}/${live.plot_id}]: ĐANG BẬT`
-          : 'Auto-Pilot: TẮT';
+          ? '🤖 Auto-Pilot Hệ thống: ĐANG BẬT'
+          : '⚪ Auto-Pilot: TẮT (Bật tại Overview)';
+        modeLabel.style.background = live.auto_pilot_enabled ? '#dff7c8' : '#eef1eb';
+        modeLabel.style.color = live.auto_pilot_enabled ? '#245805' : '#56694a';
       }
 
       for (const s of live.sensors) {
@@ -486,28 +483,6 @@ Agri.ready.then(async function startAiSimHub(user) {
       if (btn) btn.disabled = false;
     }
   }
-
-  get('autopilot-toggle')?.addEventListener('change', async e => {
-    if (!hasValidPlot) return;
-    const enabled = e.target.checked;
-    try {
-      await Agri.api('/sim/autopilot', {
-        method: 'POST',
-        body: JSON.stringify({
-          greenhouse_id: greenhouseId,
-          zone_id: currentZoneId(),
-          plot_id: currentPlotId(),
-          enabled
-        })
-      });
-      setStatus(enabled
-        ? `🤖 Đã bật Auto-Pilot giám sát ${currentZoneId()}/${currentPlotId()} mỗi 3 giây!`
-        : 'Đã tắt Auto-Pilot.');
-      await refreshLiveSensors();
-    } catch (err) {
-      setStatus(`Lỗi đổi Auto-Pilot: ${err.message}`);
-    }
-  });
 
   get('btn-sim-next-day')?.addEventListener('click', stepOneDay);
 

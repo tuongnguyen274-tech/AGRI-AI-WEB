@@ -42,6 +42,24 @@ Agri.ready.then(async user => {
     if (!overviewGrid) return;
     try {
       const live = await Agri.api(`/greenhouses/${id}/sensors/live`);
+      const masterToggle = document.getElementById('overview-autopilot-toggle');
+      const masterText = document.getElementById('overview-autopilot-text');
+      const actStrip = document.getElementById('overview-actuator-strip');
+      if (masterToggle && document.activeElement !== masterToggle) {
+        masterToggle.checked = Boolean(live.auto_pilot_enabled);
+      }
+      if (masterText) {
+        masterText.textContent = live.auto_pilot_enabled
+          ? 'Auto-Pilot Toàn hệ thống: ĐANG BẬT'
+          : 'Auto-Pilot Toàn hệ thống: TẮT';
+      }
+      if (actStrip && Array.isArray(live.actuators)) {
+        const icons = { fan: '🌀', pump: '💧', light: '☀️', roof: '🪟' };
+        actStrip.innerHTML = live.actuators.map(a => {
+          const on = a.state === 'ON' || a.state === 'OPEN';
+          return `<div class="actuator-pill ${on ? 'is-on' : ''}"><span>${icons[a.kind] || '⚙️'} <strong>${Agri.escape(a.label)}</strong></span><span class="actuator-state-tag">${Agri.escape(a.state)}</span></div>`;
+        }).join('');
+      }
       for (const s of (live.sensors || [])) {
         // Also keep core simulator readings fresh on Overview when Auto-Pilot / Sim runs!
         if (!s.auto_discovered) continue;
@@ -439,6 +457,46 @@ Agri.ready.then(async user => {
       el.textContent = `One-time code (expires in 10 minutes): ${data.pairing_code} — Keep it private.`;
     } catch (error) { el.textContent = error.message; }
   });
+  document.getElementById('overview-autopilot-toggle')?.addEventListener('change', async e => {
+    const enabled = e.target.checked;
+    const msg = document.getElementById('overview-autopilot-msg');
+    try {
+      await Agri.api('/sim/autopilot', {
+        method: 'POST',
+        body: JSON.stringify({ greenhouse_id: Number(id), enabled })
+      });
+      if (msg) {
+        msg.textContent = enabled
+          ? '✓ Đã BẬT Auto-Pilot cho toàn bộ nhà kính & chuyển Actuator sang chế độ tự động!'
+          : 'Đã TẮT Auto-Pilot toàn nhà kính (chế độ Manual).';
+      }
+      await syncDynamicOverviewSensors();
+    } catch (err) {
+      if (msg) msg.textContent = `Lỗi: ${err.message}`;
+    }
+  });
+
+  document.getElementById('overview-ai-adapt-btn')?.addEventListener('click', async () => {
+    const btn = document.getElementById('overview-ai-adapt-btn');
+    const msg = document.getElementById('overview-autopilot-msg');
+    if (btn) btn.disabled = true;
+    if (msg) msg.textContent = 'Đang gọi AI tối ưu bộ ngưỡng & đồng bộ thẳng vào trang Settings...';
+    try {
+      const res = await Agri.api(`/greenhouses/${id}/thresholds/ai-adapt`, {
+        method: 'POST',
+        body: JSON.stringify({})
+      });
+      const detail = (res.applied_thresholds || []).map(t => `${t.metric}: ${t.min}–${t.max}`).join(', ');
+      if (msg) msg.textContent = `✨ Đã đồng bộ ngưỡng mới vào Settings & Actuators (${detail})`;
+      showOverviewToast('✨ Đã cập nhật ngưỡng AI đồng bộ vào trang Settings!');
+      await updateLiveNumbers();
+    } catch (err) {
+      if (msg) msg.textContent = `Lỗi AI Adapt: ${err.message}`;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
   window.addEventListener('agri-gateway-updated', updateLiveNumbers);
   await refresh();
 

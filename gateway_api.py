@@ -6,7 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from database import Greenhouse,db_session
 from gateway import GatewayConfig,GatewayWorkerStatus,MonitoringProfile,METRICS,generate_gateway,profile_for,rollup_closed_days,evaluate,describe_threshold,plot_health_status
-from sim_models import SensorRegistry,effective_profile,load_plot_overrides
+from llm_services import sync_actuator_hysteresis_rules
+from sim_models import PlotThresholdOverride,SensorRegistry,effective_profile,load_plot_overrides
 
 class Range(BaseModel):
  minimum:float
@@ -140,15 +141,17 @@ def make_gateway_router(get_user):
    if d is not None and b is not None and d<b:raise HTTPException(422,f'{key}: critical upper < warning upper')
   ids=(db.scalars(select(Greenhouse.id).where(Greenhouse.owner_id==user.id,Greenhouse.is_simulator.is_(g.is_simulator))).all() if body.apply_to_all else [greenhouse_id])
   for gh in ids:
+   db.query(PlotThresholdOverride).filter(PlotThresholdOverride.greenhouse_id==gh).delete()
    current=profile_for(db,gh,body.mode)
    for metric,t in body.metrics.items():
     p=current.get(metric)
     if p is None:p=MonitoringProfile(greenhouse_id=gh,mode=body.mode,metric=metric);db.add(p)
     for field,value in t.model_dump().items():setattr(p,field,value)
-    reg=db.scalar(select(SensorRegistry).where(SensorRegistry.greenhouse_id==gh,SensorRegistry.metric_key==metric))
-    if reg is not None:
+    for reg in db.scalars(select(SensorRegistry).where(SensorRegistry.greenhouse_id==gh,SensorRegistry.metric_key==metric)).all():
      reg.min_threshold=t.warning_min
      reg.max_threshold=t.warning_max
+    if body.mode=='real' and t.warning_min is not None and t.warning_max is not None and t.warning_max>t.warning_min:
+     sync_actuator_hysteresis_rules(db,gh,metric,float(t.warning_min),float(t.warning_max))
   db.commit()
   return {'updated_greenhouses':ids,'mode':body.mode}
  return router

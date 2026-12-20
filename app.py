@@ -35,7 +35,11 @@ from sim_models import (
     ensure_sim_zone_plot_schema,
 )
 from sim_api import make_sim_router, register_or_discover_sensor
-from auto_control_service import evaluate_hysteresis_control, start_auto_control_background_loop
+from auto_control_service import (
+    evaluate_hysteresis_control,
+    is_greenhouse_autopilot_enabled,
+    start_auto_control_background_loop,
+)
 from edge_vision_api import make_edge_vision_router
 
 SECRET_KEY = os.getenv('SECRET_KEY', '')
@@ -463,14 +467,7 @@ async def device_telemetry(request:Request, db:Session=Depends(db_session)):
         result['auto_discovered_sensors'] = discovered_list
 
     # Run closed-loop Auto-Pilot Hysteresis check on incoming real hardware telemetry
-    st = db.scalar(
-        select(SimulationState).where(
-            SimulationState.greenhouse_id == gh.id,
-            SimulationState.zone_id == z_ext,
-            SimulationState.plot_id == p_ext,
-        )
-    )
-    if st and st.auto_pilot_enabled:
+    if is_greenhouse_autopilot_enabled(db, gh.id):
         evaluate_hysteresis_control(db, gh, None, z_ext, p_ext)
         db.commit()
 

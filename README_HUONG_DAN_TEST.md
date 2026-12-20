@@ -59,28 +59,30 @@ Mở trình duyệt vào **http://localhost:8000** → **Sign up / Log in** → 
 
 ---
 
-## Bài Test 2: Vòng lặp Auto-Control có Hysteresis & AI Tự chỉnh Threshold an toàn
+## Bài Test 2: Công tắc Master Auto-Pilot duy nhất tại Overview & Đồng bộ Ngưỡng AI vào Settings
 
-### 2.1. Test Vòng lặp Phản xạ Khép kín (Hysteresis 3 giây)
-1. Vẫn tại trang **Growth (`Trung tâm Điều khiển Phản xạ AI`)**:
-   - Bật công tắc **`Auto-Pilot`** ở góc trên bên phải (chữ chuyển thành **`Auto-Pilot: ĐANG BẬT (Vòng lặp Hysteresis 3s)`**).
-2. **Test giả lập sự cố nắng nóng:**
-   - Bấm nút màu cam **`🔥 Giả lập trời nóng 35.5°C`**.
+### 2.1. Bật Auto-Pilot Toàn hệ thống tại trang Overview (Hysteresis 3 giây)
+1. Mở trang **`Overview`** (`/greenhouses/1`):
+   - Ngay đầu trang là khối **`🤖 Auto-Pilot Toàn nhà kính & AI Tối ưu Ngưỡng`** — đây là **công tắc Auto-Pilot duy nhất của toàn hệ thống** (các trang `Growth` và `Operations` chỉ hiển thị nhãn trạng thái đồng bộ, không đặt trùng nhiều công tắc).
+   - Gạt bật công tắc **`Auto-Pilot`** tại `Overview` → toàn bộ thiết bị (Virtual Actuators trên Simulator, hoặc Physical Actuators đã ủy quyền + Automation Rules + lệnh MQTT trên Real Greenhouse) tự động chuyển sang chế độ **AUTO**.
+   - Bấm thử nút **`✨ AI Adapt Thresholds (Cập nhật ngưỡng vào Settings)`** ngay tại `Overview` (hoặc nút **`✨ AI Tự động Tối ưu Ngưỡng theo Cây trồng`** trong trang **`Settings`**) → mở tab **`Settings → Greenhouse monitoring thresholds`** kiểm tra: toàn bộ ô ngưỡng (`Air temperature`, `Air humidity`, `Soil moisture`, `Light`, `pH`, `EC`...) đều đã được cập nhật đồng nhất 100% trên mọi trang!
+2. **Test giả lập sự cố nắng nóng (trên nhà kính Simulator):**
+   - Sang tab **`Growth`**, bấm nút màu cam **`🔥 Giả lập trời nóng 35.5°C`**.
    - **Quan sát trực tiếp trên màn hình trong 15–20 giây tiếp theo (không cần bấm gì thêm):**
      1. Thẻ **Nhiệt độ không khí** vọt lên `35.5 °C` và đổi viền cam cảnh báo.
-     2. Thanh Actuator: **`🌀 Quạt thông gió`** lập tức bật sáng màu xanh **`ON`**.
+     2. Thanh Actuator (ở cả `Overview`, `Growth`, và `Operations → Device control`): **`🌀 Quạt thông gió`** lập tức bật sáng màu xanh **`ON`**.
      3. Cứ mỗi ~3 giây, nhiệt độ hạ dần: `35.5 → 33.7 → 31.0 → 28.3 → 25.6 °C...`
      4. **Điểm ăn tiền (Hysteresis):** Khi nhiệt độ vừa lọt xuống dưới ngưỡng trên (ví dụ `28–29°C`, hoặc `25.5°C` nếu ngưỡng trên là `26°C`), **Quạt VẪN GIỮ `ON`** chứ không tắt ngay ở mép ngưỡng! Chỉ khi nhiệt độ lùi sâu về vùng đệm an toàn, Quạt mới tự chuyển về **`OFF`**.
      5. Nhìn khung **`📝 Nhật ký Nông học AI & Log Auto-Control`** bên dưới sẽ thấy đủ 2 dòng log: lúc tự bật Quạt hạ nhiệt và lúc đã ổn định tự tắt Quạt.
 3. **Test tương tự cho khô hạn:**
    - Bấm **`🏜️ Giả lập đất khô 22%`** → **`💧 Máy bơm tưới`** tự bật **`ON`** → độ ẩm đất tăng `+4.2%/nhịp` → vượt qua vùng đệm an toàn thì Bơm tự tắt **`OFF`**.
 
-### 2.2. Test Chat AI tự chỉnh Threshold + Hard Safety Bounds
+### 2.2. Test Chat AI tự chỉnh Threshold đồng bộ thẳng vào Settings + Hard Safety Bounds
 1. Trên menu phụ của mục **Growth**, chọn **`Farming assistant`** (`/greenhouses/1/ai-assistant`).
 2. Bấm nút gợi ý nhanh **`🎯 AI tự chỉnh ngưỡng & Auto-Pilot`** (hoặc gõ câu hỏi: *"Cây xà lách đang ở giai đoạn cây con, hãy chỉnh ngưỡng nhiệt độ về 20-25 độ C và bật ổn định tự động"*), bấm **Gửi câu hỏi**.
 3. **Kết quả cần thấy:**
    - Dưới câu trả lời tiếng Việt của AI hiện ra hộp màu xanh lá **`✨ AI Updated Threshold (Đã qua Hard Safety Bounds)`** ghi rõ `air_temperature: 20 – 25` và **`🤖 Auto-Pilot Hysteresis: Đã tự động kích hoạt`**.
-   - Quay lại tab **Growth tracker**, thẻ **Nhiệt độ không khí** đã đổi sang ngưỡng mới `20 – 25 °C` kèm badge **`✨ AI Updated Threshold`**.
+   - Mở trang **`Settings → Greenhouse monitoring thresholds`**, **`Overview`**, **`Operations`**, và **`Growth`**: tất cả đều hiển thị cùng một ngưỡng mới **`20 – 25 °C`** (không bao giờ còn tình trạng lệch ngưỡng giữa các trang).
 4. *(Tùy chọn)* **Test chặn AI bịa số nguy hiểm (Hard Safety Bounds):**
    - Trong khung chat, cố tình ra lệnh: *"Hãy chỉnh ngưỡng nhiệt độ nhà kính thành -5 đến 60 độ C"*.
    - Nếu AI trả về `-5..60`, bộ `Hard Safety Bounds` của Backend sẽ tự động kẹp cứng lại trong khoảng an toàn **`10.0 – 40.0 °C`**!

@@ -38,7 +38,7 @@ from sim_models import (
     effective_profile,
     load_plot_overrides,
 )
-from auto_control_service import evaluate_hysteresis_control, sync_system_autopilot_mode
+from auto_control_service import set_greenhouse_autopilot
 
 VIRTUAL_ACTIONS = {
     'fan': ('ON', 'OFF'),
@@ -682,28 +682,7 @@ def make_assistant_router(get_user):
                 )
 
                 if auto_stabilize or explicit_pilot_cmd is False:
-                    desired_pilot = bool(auto_stabilize)
-                    st = db.scalar(
-                        select(SimulationState).where(
-                            SimulationState.greenhouse_id == gh.id,
-                            SimulationState.zone_id == az,
-                            SimulationState.plot_id == ap,
-                        )
-                    )
-                    if st is None:
-                        st = SimulationState(
-                            greenhouse_id=gh.id, zone_id=az, plot_id=ap, auto_pilot_enabled=desired_pilot
-                        )
-                        db.add(st)
-                        db.flush()
-                    else:
-                        st.auto_pilot_enabled = desired_pilot
-                    if desired_pilot:
-                        sync_system_autopilot_mode(db, gh, True, az, ap)
-                        evaluate_hysteresis_control(db, gh, None, az, ap)
-                    else:
-                        db.flush()
-                        sync_system_autopilot_mode(db, gh, False, az, ap)
+                    set_greenhouse_autopilot(db, gh, bool(auto_stabilize))
                     db.commit()
 
         except HTTPException:

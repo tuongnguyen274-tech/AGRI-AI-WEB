@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Greenhouse overview | AGRI-AI</title>
-  <link rel="stylesheet" href="/styles.css?v=0.13.3">
+  <link rel="stylesheet" href="/styles.css?v=0.13.6">
   <script src="/js/common.js?v=20261207-bell-removed-3" defer></script>
-  <script src="/js/greenhouse.js?v=0.13.3" defer></script>
-  <script defer src="/js/gateway_ui.js?v=0.13.2"></script>
+  <script src="/js/greenhouse.js?v=0.13.6" defer></script>
+  <script defer src="/js/gateway_ui.js?v=0.13.6"></script>
 </head>
 <body data-page="greenhouse">
   <div id="site-header"></div>
@@ -15,13 +15,26 @@
     <a class="textbtn back" href="/greenhouses">← All greenhouses</a>
     <div class="sectionhead"><div><div class="kicker">GREENHOUSE OVERVIEW</div><h2 id="greenhouse-name">🏡 Greenhouse</h2><p class="muted" id="greenhouse-meta">Loading…</p></div><span class="badge" id="mode-badge">Demo mode</span></div>
     <nav class="analytics-nav" aria-label="Greenhouse sections"></nav>
-    <section class="card ai-sim-hub" style="margin-bottom:18px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
-      <div>
-        <div class="kicker">TÍNH NĂNG MỚI · AI CLOSED-LOOP &amp; AUTO-DISCOVERY</div>
-        <h3 style="margin:4px 0">🤖 Điều khiển Phản xạ Hysteresis, Mô phỏng Sinh trưởng 30 ngày &amp; Cắm cảm biến Plug-and-Play</h3>
-        <p class="muted" style="margin:0">Thử nghiệm Auto-Pilot tự bật/tắt quạt &amp; bơm, giả lập nắng nóng 35.5°C và tự nhận diện cảm biến lạ qua Gemini.</p>
+    <section class="card ai-sim-hub" style="margin-bottom:18px">
+      <div class="ai-sim-top">
+        <div>
+          <div class="kicker">TRUNG TÂM ĐIỀU KHIỂN TOÀN HỆ THỐNG · MASTER AUTO-PILOT</div>
+          <h3 style="margin:4px 0">🤖 Auto-Pilot Toàn nhà kính &amp; AI Tối ưu Ngưỡng (Đồng bộ Settings &amp; Actuators)</h3>
+          <p class="muted" style="margin:0">Công tắc duy nhất điều khiển chế độ tự động (Hysteresis 3s) cho toàn bộ thiết bị của nhà kính này.</p>
+        </div>
+        <label class="autopilot-switch">
+          <input type="checkbox" id="overview-autopilot-toggle">
+          <span id="overview-autopilot-text">Auto-Pilot: TẮT</span>
+        </label>
       </div>
-      <a id="open-ai-sim-hub" class="primary action-link" href="/greenhouses">Mở Trung tâm AI &amp; Mô phỏng →</a>
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-top:12px">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+          <button type="button" class="ai-btn primary-sim" id="overview-ai-adapt-btn">✨ AI Adapt Thresholds (Cập nhật ngưỡng vào Settings)</button>
+          <a id="open-ai-sim-hub" class="ai-btn action-link" href="/greenhouses" style="text-decoration:none">🌱 Mô phỏng Sinh trưởng &amp; Gắn cảm biến →</a>
+        </div>
+        <span id="overview-autopilot-msg" class="muted" style="font-weight:600;color:#2c5910"></span>
+      </div>
+      <div id="overview-actuator-strip" class="actuator-strip" style="margin:12px 0 4px"></div>
     </section>
     <section class="card" style="margin-bottom:18px">
       <h3>Sensor source</h3>

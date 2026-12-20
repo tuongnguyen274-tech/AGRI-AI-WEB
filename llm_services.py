@@ -242,89 +242,48 @@ def apply_llm_thresholds(
 
         reason_txt = item.reason.strip() or 'AI tự động tối ưu theo giai đoạn sinh trưởng'
 
-        # 1. Always update greenhouse-wide MonitoringProfile when sync_system_wide=True
-        #    so Settings -> Thresholds, alert_service.py, Overview, and Charts update immediately!
-        if sync_system_wide or not is_plot_scoped:
-            profile = db.scalar(
-                select(MonitoringProfile).where(
-                    MonitoringProfile.greenhouse_id == gh.id,
-                    MonitoringProfile.mode == mode,
-                    MonitoringProfile.metric == item.metric,
-                )
+        # Single source of truth: ALWAYS write directly to MonitoringProfile (Settings page table)
+        # and clear any legacy PlotThresholdOverride rows so thresholds are 100% identical across all pages!
+        profile = db.scalar(
+            select(MonitoringProfile).where(
+                MonitoringProfile.greenhouse_id == gh.id,
+                MonitoringProfile.mode == mode,
+                MonitoringProfile.metric == item.metric,
             )
-            if profile is None:
-                profile = MonitoringProfile(
-                    greenhouse_id=gh.id,
-                    mode=mode,
-                    metric=item.metric,
-                    warning_min=safe_min,
-                    warning_max=safe_max,
-                    critical_min=crit_min,
-                    critical_max=crit_max,
-                )
-                db.add(profile)
-            else:
-                profile.warning_min = safe_min
-                profile.warning_max = safe_max
-                profile.critical_min = crit_min
-                profile.critical_max = crit_max
-
-            # Also sync real Actuator AutomationRules (Hysteresis trigger & recovery) in Operations!
-            if not gh.is_simulator:
-                sync_actuator_hysteresis_rules(db, gh.id, item.metric, safe_min, safe_max)
-
-        # 2. Also persist per-(zone, plot) override when a specific plot was targeted
-        if is_plot_scoped:
-            ovr = db.scalar(
-                select(PlotThresholdOverride).where(
-                    PlotThresholdOverride.greenhouse_id == gh.id,
-                    PlotThresholdOverride.zone_id == z_clean,
-                    PlotThresholdOverride.plot_id == p_clean,
-                    PlotThresholdOverride.metric == item.metric,
-                )
+        )
+        if profile is None:
+            profile = MonitoringProfile(
+                greenhouse_id=gh.id,
+                mode=mode,
+                metric=item.metric,
+                warning_min=safe_min,
+                warning_max=safe_max,
+                critical_min=crit_min,
+                critical_max=crit_max,
             )
-            if ovr is None:
-                ovr = PlotThresholdOverride(
-                    greenhouse_id=gh.id,
-                    zone_id=z_clean,
-                    plot_id=p_clean,
-                    metric=item.metric,
-                    warning_min=safe_min,
-                    warning_max=safe_max,
-                    critical_min=crit_min,
-                    critical_max=crit_max,
-                    source=source[:20],
-                    reason=reason_txt[:300],
-                )
-                db.add(ovr)
-            else:
-                ovr.warning_min = safe_min
-                ovr.warning_max = safe_max
-                ovr.critical_min = crit_min
-                ovr.critical_max = crit_max
-                ovr.source = source[:20]
-                ovr.reason = reason_txt[:300]
-
-            reg = db.scalar(
-                select(SensorRegistry).where(
-                    SensorRegistry.greenhouse_id == gh.id,
-                    SensorRegistry.zone_id == z_clean,
-                    SensorRegistry.plot_id == p_clean,
-                    SensorRegistry.metric_key == item.metric,
-                )
-            )
-            if reg is not None:
-                reg.min_threshold = safe_min
-                reg.max_threshold = safe_max
+            db.add(profile)
         else:
-            for reg in db.scalars(
-                select(SensorRegistry).where(
-                    SensorRegistry.greenhouse_id == gh.id,
-                    SensorRegistry.metric_key == item.metric,
-                )
-            ).all():
-                reg.min_threshold = safe_min
-                reg.max_threshold = safe_max
+            profile.warning_min = safe_min
+            profile.warning_max = safe_max
+            profile.critical_min = crit_min
+            profile.critical_max = crit_max
+
+        db.query(PlotThresholdOverride).filter(
+            PlotThresholdOverride.greenhouse_id == gh.id,
+            PlotThresholdOverride.metric == item.metric,
+        ).delete()
+
+        for reg in db.scalars(
+            select(SensorRegistry).where(
+                SensorRegistry.greenhouse_id == gh.id,
+                SensorRegistry.metric_key == item.metric,
+            )
+        ).all():
+            reg.min_threshold = safe_min
+            reg.max_threshold = safe_max
+
+        if not gh.is_simulator:
+            sync_actuator_hysteresis_rules(db, gh.id, item.metric, safe_min, safe_max)
 
         loc_tag = f' [{z_clean}/{p_clean}]' if is_plot_scoped else ''
         fp = f'ai-threshold:{gh.id}:{z_clean}:{p_clean}:{item.metric}'
@@ -392,19 +351,23 @@ def adapt_thresholds_for_crop_with_llm(
     except Exception:
         pass
 
-    # Deterministic agronomy fallback by crop family & stage
+    # Deterministic agronomy fallback by crop family & stage (covers all core Settings metrics)
     c_low = (crop or 'lettuce').lower()
     if any(k in c_low for k in ('tomato', 'cà chua', 'pepper', 'ớt', 'cucumber', 'dưa')):
         fallback_list = [
             ThresholdUpdate(metric='air_temperature', min=21.0, max=29.0, reason=f'Tối ưu cho {crop} ({stage})'),
             ThresholdUpdate(metric='air_humidity', min=55.0, max=78.0, reason=f'Độ ẩm chuẩn hạn chế nấm trên {crop}'),
             ThresholdUpdate(metric='soil_moisture', min=50.0, max=75.0, reason=f'Độ ẩm giá thể/đất cho {crop}'),
+            ThresholdUpdate(metric='soil_temperature', min=20.0, max=28.0, reason=f'Nhiệt độ rễ ổn định cho {crop}'),
+            ThresholdUpdate(metric='light_lux', min=12000.0, max=35000.0, reason=f'Ánh sáng quang hợp cho {crop}'),
             ThresholdUpdate(metric='ph', min=5.8, max=6.8, reason=f'pH tối ưu hấp thu dinh dưỡng cho {crop}'),
             ThresholdUpdate(metric='ec', min=1.5, max=2.8, reason=f'EC dinh dưỡng phù hợp cho {crop}'),
         ]
     else:
         base = STAGE_DEFAULT_THRESHOLDS.get(stage) or STAGE_DEFAULT_THRESHOLDS['vegetative']
         fallback_list = [ThresholdUpdate(**t) for t in base] + [
+            ThresholdUpdate(metric='soil_temperature', min=18.0, max=25.0, reason=f'Nhiệt độ vùng rễ mát cho {crop or "xà lách"}'),
+            ThresholdUpdate(metric='light_lux', min=10000.0, max=25000.0, reason=f'Cường độ sáng chuẩn cho {crop or "xà lách"}'),
             ThresholdUpdate(metric='ph', min=5.8, max=6.5, reason=f'pH chuẩn cho {crop or "xà lách"}'),
             ThresholdUpdate(metric='ec', min=1.2, max=2.0, reason=f'EC chuẩn cho {crop or "xà lách"}'),
         ]

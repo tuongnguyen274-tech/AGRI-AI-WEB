@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from database import Greenhouse, SessionLocal
+from database import Greenhouse, Plot, SessionLocal, Zone
 from default_thresholds import add_missing_default_profiles
+from dummy_database import DummyLayout, build_dummy_zones
 from gateway import MonitoringProfile
 from llm_services import sync_actuator_hysteresis_rules
 from operations import Actuator, Alert, AutomationRule, DeviceCommand
@@ -71,6 +72,100 @@ def _collect_thresholds(
     return bounds
 
 
+def is_greenhouse_autopilot_enabled(db: Session, greenhouse_id: int) -> bool:
+    """Single greenhouse-wide Auto-Pilot flag: True if enabled for this greenhouse."""
+    return bool(
+        db.scalar(
+            select(SimulationState.id).where(
+                SimulationState.greenhouse_id == greenhouse_id,
+                SimulationState.auto_pilot_enabled.is_(True),
+            ).limit(1)
+        )
+    )
+
+
+def _list_all_greenhouse_zone_plots(db: Session, gh: Greenhouse) -> list[tuple[str, str]]:
+    """Return every active `(zone_id, plot_id)` pair belonging to this greenhouse."""
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(z_val: str, p_val: str) -> None:
+        z_s = (z_val or '').strip()
+        p_s = (p_val or '').strip()
+        if z_s and p_s and (z_s, p_s) not in seen:
+            seen.add((z_s, p_s))
+            pairs.append((z_s, p_s))
+
+    if gh.is_simulator:
+        layout = db.scalar(select(DummyLayout).where(DummyLayout.greenhouse_id == gh.id))
+        if layout is None or not layout.zones:
+            layout = DummyLayout(greenhouse_id=gh.id, zones=build_dummy_zones())
+            db.add(layout)
+            db.flush()
+        for z in (layout.zones or []):
+            z_ext = str(z.get('id', ''))
+            for p in (z.get('plots') or []):
+                _add(z_ext, str(p.get('id', '')))
+    else:
+        zones_db = db.scalars(
+            select(Zone).where(Zone.greenhouse_id == gh.id).order_by(Zone.display_order, Zone.id)
+        ).all()
+        for z in zones_db:
+            plots_db = db.scalars(
+                select(Plot).where(Plot.zone_id == z.id).order_by(Plot.display_order, Plot.id)
+            ).all()
+            for p in plots_db:
+                _add(z.external_id, p.external_id)
+
+    for st in db.scalars(
+        select(SimulationState).where(SimulationState.greenhouse_id == gh.id)
+    ).all():
+        _add(st.zone_id, st.plot_id)
+
+    if not pairs:
+        z_def, p_def, _ = resolve_zone_plot(db, gh)
+        _add(z_def, p_def)
+
+    return pairs
+
+
+def set_greenhouse_autopilot(
+    db: Session,
+    gh: Greenhouse,
+    enabled: bool,
+) -> tuple[list[dict], list[dict]]:
+    """Toggle Auto-Pilot once for the ENTIRE greenhouse, syncing all plots & hardware actuators."""
+    all_pairs = _list_all_greenhouse_zone_plots(db, gh)
+    z_def, p_def = all_pairs[0]
+
+    existing_states = {
+        (st.zone_id, st.plot_id): st
+        for st in db.scalars(
+            select(SimulationState).where(SimulationState.greenhouse_id == gh.id)
+        ).all()
+    }
+    for z_id, p_id in all_pairs:
+        st = existing_states.get((z_id, p_id))
+        if st is None:
+            st = SimulationState(
+                greenhouse_id=gh.id,
+                zone_id=z_id,
+                plot_id=p_id,
+                auto_pilot_enabled=bool(enabled),
+            )
+            db.add(st)
+        else:
+            st.auto_pilot_enabled = bool(enabled)
+    db.flush()
+
+    synced_acts = sync_system_autopilot_mode(db, gh, bool(enabled), z_def, p_def)
+    events: list[dict] = []
+    if enabled:
+        for z_id, p_id in all_pairs:
+            events.extend(evaluate_hysteresis_control(db, gh, None, z_id, p_id))
+    return synced_acts, events
+
+
 def sync_system_autopilot_mode(
     db: Session,
     gh: Greenhouse,
@@ -101,13 +196,7 @@ def sync_system_autopilot_mode(
                     rule.enabled = True
             synced_acts.append({'id': a.id, 'key': a.actuator_key, 'authorized': a.authorized, 'mode': a.mode})
     else:
-        any_other_active = db.scalar(
-            select(SimulationState.id).where(
-                SimulationState.greenhouse_id == gh.id,
-                SimulationState.auto_pilot_enabled.is_(True),
-            )
-        )
-        if not any_other_active:
+        if not enabled:
             for a in acts:
                 rule = db.scalar(select(AutomationRule).where(AutomationRule.actuator_id == a.id))
                 if rule is not None:
@@ -168,16 +257,23 @@ def _dispatch_system_actuators(
         )
         if pending:
             continue
-        if real_act.requested_state == hw_action and real_act.reported_state is None:
-            # Avoid spamming identical commands every 3s if device hasn't reported yet
-            recent_cmd = db.scalar(
-                select(DeviceCommand.id).where(
-                    DeviceCommand.actuator_id == real_act.id,
-                    DeviceCommand.action == hw_action,
-                    DeviceCommand.created_at >= datetime.fromtimestamp(now.timestamp() - 30, tz=timezone.utc),
-                )
+        # Avoid spamming identical commands every 3s if device rejected in test mode or hasn't reported yet
+        last_cmd = db.scalar(
+            select(DeviceCommand)
+            .where(
+                DeviceCommand.actuator_id == real_act.id,
+                DeviceCommand.action == hw_action,
             )
-            if recent_cmd:
+            .order_by(DeviceCommand.created_at.desc())
+            .limit(1)
+        )
+        if last_cmd is not None and last_cmd.created_at is not None:
+            cmd_ts = (
+                last_cmd.created_at
+                if last_cmd.created_at.tzinfo
+                else last_cmd.created_at.replace(tzinfo=timezone.utc)
+            )
+            if (now - cmd_ts).total_seconds() < 60.0:
                 continue
         try:
             enqueue_command(db, real_act, hw_action, source='AUTO')
@@ -433,17 +529,10 @@ def evaluate_hysteresis_control(
 def run_autopilot_tick(
     db: Session, gh: Greenhouse, zone_id: str = '', plot_id: str = ''
 ) -> dict:
-    """Advance physics by 1 tick for `(zone_id, plot_id)` and run closed-loop hysteresis."""
+    """Advance physics by 1 tick for `(zone_id, plot_id)` and run closed-loop hysteresis if greenhouse Auto-Pilot is ON."""
     z_id, p_id, _ = resolve_zone_plot(db, gh, zone_id, plot_id)
     values = step_environment_physics(db, gh, z_id, p_id)
-    state = db.scalar(
-        select(SimulationState).where(
-            SimulationState.greenhouse_id == gh.id,
-            SimulationState.zone_id == z_id,
-            SimulationState.plot_id == p_id,
-        )
-    )
-    auto_enabled = bool(state and state.auto_pilot_enabled)
+    auto_enabled = is_greenhouse_autopilot_enabled(db, gh.id)
     events: list[dict] = []
     if auto_enabled:
         events = evaluate_hysteresis_control(db, gh, values, z_id, p_id)
@@ -467,13 +556,19 @@ def _background_loop(interval_seconds: float = 3.0) -> None:
         time.sleep(interval_seconds)
         try:
             with SessionLocal() as db:
-                active_states = db.scalars(
-                    select(SimulationState).where(SimulationState.auto_pilot_enabled.is_(True))
-                ).all()
-                for st in active_states:
-                    gh = db.get(Greenhouse, st.greenhouse_id)
-                    if gh is not None:
-                        run_autopilot_tick(db, gh, st.zone_id, st.plot_id)
+                active_gh_ids = set(
+                    db.scalars(
+                        select(SimulationState.greenhouse_id).where(
+                            SimulationState.auto_pilot_enabled.is_(True)
+                        )
+                    ).all()
+                )
+                for gh_id in active_gh_ids:
+                    gh = db.get(Greenhouse, gh_id)
+                    if gh is None:
+                        continue
+                    for z_id, p_id in _list_all_greenhouse_zone_plots(db, gh):
+                        run_autopilot_tick(db, gh, z_id, p_id)
         except Exception as exc:
             print('Auto-control background tick error:', repr(exc), flush=True)
 

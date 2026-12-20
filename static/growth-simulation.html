@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Plant Growth | AGRI-AI</title>
-  <link rel="stylesheet" href="/styles.css?v=0.13.4">
+  <link rel="stylesheet" href="/styles.css?v=0.13.6">
   <script defer src="/js/common.js?v=20261207-bell-removed-3"></script>
   <script defer src="/js/growth.js?v=0.11.9"></script>
-  <script defer src="/js/ai_sim_ui.js?v=0.13.4"></script>
+  <script defer src="/js/ai_sim_ui.js?v=0.13.6"></script>
 </head>
 <body>
   <div id="site-header"></div>
@@ -25,14 +25,11 @@
     <section class="card ai-sim-hub" id="ai-sim-hub">
       <div class="ai-sim-top">
         <div>
-          <div class="kicker">AI CLOSED-LOOP · DISCRETE GROWTH SIMULATOR · AUTO-DISCOVERY</div>
-          <h3 style="margin:4px 0">🤖 Trung tâm Điều khiển Phản xạ AI &amp; Mô phỏng Sinh trưởng</h3>
-          <p class="muted" style="margin:0">Kiến trúc lai 2 tầng: Gemini làm bộ não chiến lược cập nhật ngưỡng &amp; đánh giá sinh trưởng — Python điều khiển phản xạ Hysteresis mỗi 3 giây.</p>
+          <div class="kicker">DISCRETE GROWTH SIMULATOR · AUTO-DISCOVERY</div>
+          <h3 style="margin:4px 0">🌱 Mô phỏng Sinh trưởng 30 ngày &amp; Gắn cảm biến Plug-and-Play</h3>
+          <p class="muted" style="margin:0">Mô phỏng tăng trưởng qua AI theo từng Zone/Plot. Công tắc Auto-Pilot tổng được bật/tắt duy nhất tại trang <strong>Overview</strong>.</p>
         </div>
-        <label class="autopilot-switch">
-          <input type="checkbox" id="autopilot-toggle">
-          <span id="autopilot-mode-text">Auto-Pilot: TẮT</span>
-        </label>
+        <span id="autopilot-mode-text" class="badge">Auto-Pilot: —</span>
       </div>
 
       <div class="custom-sensor-bar" style="margin:12px 0;background:#eef7e3;border:1px solid #c9e2a8;justify-content:space-between">

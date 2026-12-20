@@ -192,11 +192,12 @@ class FullThreePersonSystemTest(unittest.TestCase):
         parser = _IdCollector()
         parser.feed(html_text)
         self.assertEqual(len(parser.ids), len(set(parser.ids)), 'No duplicate HTML IDs allowed')
+        self.assertNotIn('autopilot-toggle', parser.ids, 'Auto-Pilot toggle must ONLY exist on Overview page')
         for required_id in (
             'ai-sim-hub',
             'ai-sim-zone',
             'ai-sim-plot',
-            'autopilot-toggle',
+            'autopilot-mode-text',
             'btn-sim-next-day',
             'btn-fault-heat',
             'btn-discover-demo',
@@ -205,6 +206,23 @@ class FullThreePersonSystemTest(unittest.TestCase):
             'ai-log-feed',
         ):
             self.assertIn(required_id, parser.ids, required_id)
+
+        # Verify Overview page holds the single Master Auto-Pilot switch & AI Adapt button
+        overview_html = (root / 'static' / 'greenhouse.html').read_text(encoding='utf-8')
+        ov_parser = _IdCollector()
+        ov_parser.feed(overview_html)
+        self.assertEqual(len(ov_parser.ids), len(set(ov_parser.ids)), 'No duplicate HTML IDs on Overview')
+        for ov_id in ('overview-autopilot-toggle', 'overview-ai-adapt-btn', 'overview-actuator-strip'):
+            self.assertIn(ov_id, ov_parser.ids, ov_id)
+
+        # Verify Operations JS no longer renders a duplicate Auto-Pilot toggle switch
+        ops_js = (root / 'static' / 'js' / 'operations_ui.js').read_text(encoding='utf-8')
+        self.assertNotIn('ops-autopilot-toggle', ops_js)
+        self.assertIn('ops-autopilot-badge', ops_js)
+
+        # Verify Settings page includes AI Adapt button for Greenhouse monitoring thresholds
+        settings_html = (root / 'static' / 'settings.html').read_text(encoding='utf-8')
+        self.assertIn('threshold-ai-adapt', settings_html)
 
     def test_simulator_zone_plot_isolation_for_growth_and_sensors(self):
         with patch.dict(os.environ, {'GEMINI_API_KEY': ''}):
@@ -344,11 +362,11 @@ class FullThreePersonSystemTest(unittest.TestCase):
                         received_at=now,
                     )
                 )
-            # Per-plot AI threshold update ONLY on zone-A / plot-01 (19-24°C)
+            # Unified AI threshold update writes directly to MonitoringProfile (Settings page single source of truth)
             apply_llm_thresholds(
                 db,
                 rgh,
-                [ThresholdUpdate(metric='air_temperature', min=19.0, max=24.0, reason='Plot A mát')],
+                [ThresholdUpdate(metric='air_temperature', min=19.0, max=24.0, reason='Xà lách ưa mát')],
                 source='assistant',
                 zone_id='zone-A',
                 plot_id='plot-01',
@@ -370,10 +388,10 @@ class FullThreePersonSystemTest(unittest.TestCase):
             self.assertIn('31.5', ctx_txt)
             self.assertIn('soil_npk', ctx_txt)
 
-        # Enable Auto-Pilot on zone-A / plot-01 -> 31.5°C > 24.0°C turns zone-A/plot-01 Fan ON, while zone-1/01 Fan stays OFF!
+        # Enable Greenhouse-wide Auto-Pilot -> applies to the entire greenhouse & turns Fan ON because 31.5°C > 24.0°C!
         r_pilot = self.client.post(
             '/api/sim/autopilot',
-            json={'greenhouse_id': real_id, 'zone_id': 'zone-A', 'plot_id': 'plot-01', 'enabled': True},
+            json={'greenhouse_id': real_id, 'enabled': True},
         )
         self.assertEqual(r_pilot.status_code, 200)
 
@@ -383,18 +401,27 @@ class FullThreePersonSystemTest(unittest.TestCase):
         live_1 = self.client.get(
             f'/api/greenhouses/{real_id}/sensors/live?zone_id=zone-1&plot_id=01'
         ).json()
+        settings_metrics = self.client.get(
+            f'/api/greenhouses/{real_id}/thresholds?mode=real'
+        ).json()['metrics']
+
+        self.assertTrue(live_a['auto_pilot_enabled'])
+        self.assertTrue(live_1['auto_pilot_enabled'])
+
+        # Settings page (/thresholds) and all live views share 100% identical unified thresholds (19.0 - 24.0°C)!
+        self.assertEqual(settings_metrics['air_temperature']['warning_min'], 19.0)
+        self.assertEqual(settings_metrics['air_temperature']['warning_max'], 24.0)
 
         by_a = {s['metric_key']: s for s in live_a['sensors']}
         by_1 = {s['metric_key']: s for s in live_1['sensors']}
+        self.assertEqual(by_a['air_temperature']['min_threshold'], 19.0)
         self.assertEqual(by_a['air_temperature']['max_threshold'], 24.0)
-        self.assertEqual(by_1['air_temperature']['max_threshold'], 25.0)
+        self.assertEqual(by_1['air_temperature']['max_threshold'], 24.0)
         self.assertEqual(by_a['air_temperature']['value'], 31.5)
         self.assertEqual(by_a['soil_npk']['value'], 142.0)
 
         fan_a = next(a['state'] for a in live_a['actuators'] if a['kind'] == 'fan')
-        fan_1 = next(a['state'] for a in live_1['actuators'] if a['kind'] == 'fan')
         self.assertEqual(fan_a, 'ON')
-        self.assertEqual(fan_1, 'OFF')
 
         # Fault injection remains blocked on real greenhouses to protect real sensor integrity
         fault_res = self.client.post(
@@ -497,6 +524,27 @@ class FullThreePersonSystemTest(unittest.TestCase):
         ops_after = self.client.get(f'/api/greenhouses/{real_id}/actuators').json()
         self.assertEqual(ops_after['actuators'][0]['mode'], 'manual')
         self.assertFalse(ops_after['rules'][0]['enabled'])
+
+        # 4. Saving manual thresholds on Settings page (PUT /thresholds) also keeps /sensors/live & AutomationRule 100% in sync!
+        settings_thrs['air_temperature'] = {
+            'warning_min': 20.0,
+            'warning_max': 27.0,
+            'critical_min': 16.0,
+            'critical_max': 32.0,
+        }
+        put_res = self.client.put(
+            f'/api/greenhouses/{real_id}/thresholds',
+            json={'mode': 'real', 'apply_to_all': False, 'metrics': settings_thrs},
+        )
+        self.assertEqual(put_res.status_code, 200)
+        live_synced = self.client.get(
+            f'/api/greenhouses/{real_id}/sensors/live?zone_id=zone-1&plot_id=01'
+        ).json()
+        air_card = next(s for s in live_synced['sensors'] if s['metric_key'] == 'air_temperature')
+        self.assertEqual(air_card['min_threshold'], 20.0)
+        self.assertEqual(air_card['max_threshold'], 27.0)
+        ops_synced = self.client.get(f'/api/greenhouses/{real_id}/actuators').json()
+        self.assertEqual(ops_synced['rules'][0]['trigger_value'], 27.0)
 
 
 if __name__ == '__main__':

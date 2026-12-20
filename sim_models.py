@@ -183,8 +183,8 @@ def load_plot_overrides(db, greenhouse_id: int) -> dict[tuple[str, str, str], 'P
 
 
 def effective_profile(profiles: dict, overrides: dict, zone_id: str, plot_id: str, metric: str):
-    """Plot override wins; otherwise the greenhouse-wide MonitoringProfile."""
-    return overrides.get((zone_id or '', plot_id or '', metric)) or profiles.get(metric)
+    """Single source of truth: always use greenhouse MonitoringProfile (Settings page) so thresholds never diverge."""
+    return profiles.get(metric)
 
 
 def ensure_sim_zone_plot_schema(engine: Engine) -> None:

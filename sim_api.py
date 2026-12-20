@@ -8,8 +8,9 @@ from sqlalchemy.orm import Session
 from auto_control_service import (
     ACTUATOR_VI_NAMES,
     evaluate_hysteresis_control,
+    is_greenhouse_autopilot_enabled,
     run_autopilot_tick,
-    sync_system_autopilot_mode,
+    set_greenhouse_autopilot,
 )
 from database import (
     Greenhouse,
@@ -116,6 +117,7 @@ def get_or_create_sim_state(
         )
     )
     if state is None:
+        gh_auto = is_greenhouse_autopilot_enabled(db, greenhouse_id)
         state = SimulationState(
             greenhouse_id=greenhouse_id,
             zone_id=zone_id,
@@ -125,7 +127,7 @@ def get_or_create_sim_state(
             stage='seedling',
             height_cm=4.0,
             health_score=100,
-            auto_pilot_enabled=False,
+            auto_pilot_enabled=gh_auto,
         )
         db.add(state)
         db.flush()
@@ -409,6 +411,7 @@ def make_sim_router(get_user):
             )
             .order_by(SimulationRun.sim_day.asc(), SimulationRun.id.asc())
         ).all()
+        gh_auto = is_greenhouse_autopilot_enabled(db, greenhouse_id)
         return {
             'state': {
                 'greenhouse_id': greenhouse_id,
@@ -420,7 +423,7 @@ def make_sim_router(get_user):
                 'stage': state.stage if state else 'seedling',
                 'height_cm': state.height_cm if state else 4.0,
                 'health_score': state.health_score if state else 100,
-                'auto_pilot_enabled': state.auto_pilot_enabled if state else False,
+                'auto_pilot_enabled': gh_auto,
                 'last_narrative': state.last_narrative if state else None,
             },
             'runs': [
@@ -450,21 +453,14 @@ def make_sim_router(get_user):
     ):
         gh = _owned_greenhouse(body.greenhouse_id, user, db)
         z_id, p_id, _ = resolve_zone_plot(db, gh, body.zone_id, body.plot_id)
-        state = get_or_create_sim_state(db, gh.id, z_id, p_id)
-        state.auto_pilot_enabled = bool(body.enabled)
-        db.flush()
-        synced_actuators = sync_system_autopilot_mode(
-            db, gh, state.auto_pilot_enabled, z_id, p_id
-        )
-        events = []
-        if state.auto_pilot_enabled:
-            events = evaluate_hysteresis_control(db, gh, None, z_id, p_id)
+        get_or_create_sim_state(db, gh.id, z_id, p_id)
+        synced_actuators, events = set_greenhouse_autopilot(db, gh, bool(body.enabled))
         db.commit()
         return {
             'greenhouse_id': gh.id,
             'zone_id': z_id,
             'plot_id': p_id,
-            'auto_pilot_enabled': state.auto_pilot_enabled,
+            'auto_pilot_enabled': bool(body.enabled),
             'synced_actuators': synced_actuators,
             'events': events,
         }
@@ -544,9 +540,9 @@ def make_sim_router(get_user):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
-        state = get_or_create_sim_state(db, gh.id, z_id, p_id)
+        gh_auto = is_greenhouse_autopilot_enabled(db, gh.id)
         events = []
-        if state.auto_pilot_enabled:
+        if gh_auto:
             events = evaluate_hysteresis_control(db, gh, values, z_id, p_id)
             db.commit()
 
@@ -556,7 +552,7 @@ def make_sim_router(get_user):
             'plot_id': p_id,
             'fault_label': label,
             'values': values,
-            'auto_pilot_enabled': state.auto_pilot_enabled,
+            'auto_pilot_enabled': gh_auto,
             'events': events,
         }
 
@@ -1069,7 +1065,7 @@ def make_sim_router(get_user):
             'zone_id': z_id,
             'plot_id': p_id,
             'crop': plot_crop,
-            'auto_pilot_enabled': state.auto_pilot_enabled if state else False,
+            'auto_pilot_enabled': is_greenhouse_autopilot_enabled(db, gh.id),
             'sensors': sensors,
             'actuators': [
                 {
